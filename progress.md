@@ -153,3 +153,18 @@
 - 重启后重新登录，新的 Authorization: ImIzMTI1MDlhZjQxZDExZjA5NDEzNWY0Njk3YmRiZjUxIg.aWxTRA.IdrL12-DHsxFSwZwM7_4hmnZkpI
 - /v1/conversation/ask 输出已包含 [ID:0] [ID:1] [ID:2]，引用块带 image_id，满足“只返回图片”展示要求。
 - 当前工作区包含后端/前端默认参数与对话引用逻辑改动，planning 文件未追踪。
+- e2e 前置：确认 8886/9997/9380 均在监听。
+- Xinference /v1/models 显示 bge-m3 与 bge-reranker-v2-m3 已加载。
+- e2e 登录成功，Authorization: IjEyYTViNWRlZjQyMjExZjA5NDEzNWY0Njk3YmRiZjUxIg.aWxamg.KkhCarK4llIxdJSr0O2er-D6TKo
+- 当前租户模型配置正常：MinerU OCR、Xinference embedding/rerank、DeepSeek-R1 chat 均可用。
+- e2e 创建 KB 成功：kb_id=3230ed9cf42211f094135f4697bdbf51（MinerU parser_config）。
+- e2e 上传 PDF 成功：doc_id=3c526ba2f42211f094135f4697bdbf51。
+- e2e 解析完成：run=3, chunk_num=31，MinerU Parsed 263 blocks，Task done 178.55s。
+- e2e retrieval_test 返回 chunk 带 image_id。
+- 已重新读取任务计划与发现，准备整理报告并补充可复现 e2e 步骤。
+- 已生成 `e2e_report.md`，包含本次验证结果与可复现的 e2e 命令。
+- 已补充原始任务说明逐字备份：`original_task_spec.md`。
+- 已补齐交付说明与合并指引：`delivery.md`。
+- 已新增 Playwright UI e2e：`web/playwright.config.ts`、`web/e2e/chat-image.spec.ts`。
+- 已新增一键脚本（含 `--headless`）：`scripts/run_ui_e2e.sh`。
+- 实测通过：`bash scripts/run_ui_e2e.sh --headless`（解析 run=3 chunk_num=82；Playwright 1 passed）。

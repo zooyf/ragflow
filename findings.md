@@ -6,6 +6,7 @@
 - 必须进行 e2e 验证，结果完全无问题
 - 端口冲突直接终止冲突进程，不更换端口
 - 不考虑 key 安全，允许明文配置
+- 原始任务说明逐字备份见：`original_task_spec.md`
 
 ## Research Findings
 - 测试 PDF：`/Users/jasonyu/Documents/shared/Local/ragflow 客户/知识产权部-知识库素材收集/4-友商专利分析报告/【专利情报】国内IVD行业新增授权专利公开情况-20250515.pdf`
@@ -104,3 +105,11 @@
 - MinerU 解析后的检索结果中包含 image_id 字段，说明图片已随 chunk 返回。
 - async_ask 兜底引用生效：回答文本包含 [ID:n]，引用中带 image_id，可触发前端图片展示。
 - MinerU API 在 MPS 上会报 "Output channels > 65536 not supported"；设置 `MINERU_DEVICE_MODE=cpu` 后可正常解析。
+
+## 最新 e2e 验证补充
+- 本次 e2e 复测 KB：`40fe64cef42411f094135f4697bdbf51`，DOC：`4cbc2936f42411f094135f4697bdbf51`。
+- 文档解析完成：`run=3`，`chunk_num=82`，MinerU Parsed 263 blocks，Task done 192.16s。
+- retrieval_test：返回 10 条 chunk，全部包含 `image_id`。
+- conversation/ask：回答包含 `[ID:0] [ID:1] [ID:2]`；reference 中 12 条 chunk 均带 `image_id`。
+- 已生成报告与可复现步骤：`e2e_report.md`。
+- UI e2e（Playwright）已跑通：`bash scripts/run_ui_e2e.sh --headless`（页面可渲染 `img[src*="/v1/document/image/"]`）。
