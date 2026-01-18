@@ -131,10 +131,16 @@ def by_docling(filename, binary=None, from_page=0, to_page=100000, lang="Chinese
 
 
 def by_tcadp(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", callback=None, pdf_cls=None, **kwargs):
-    tcadp_parser = TCADPParser()
+    try:
+        tcadp_parser = TCADPParser()
+    except Exception as e:
+        if callback:
+            callback(-1, f"TCADP parser 初始化失败：{e}")
+        return None, None, None
 
     if not tcadp_parser.check_installation():
-        callback(-1, "TCADP parser not available. Please check Tencent Cloud API configuration.")
+        if callback:
+            callback(-1, "TCADP parser 不可用，请检查 Tencent Cloud API 配置（service_conf.yaml -> tcadp_config）。")
         return None, None, tcadp_parser
 
     sections, tables = tcadp_parser.parse_pdf(

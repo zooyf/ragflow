@@ -300,7 +300,8 @@ class XinferenceEmbed(Base):
 
     def __init__(self, key, model_name="", base_url=""):
         base_url = urljoin(base_url, "v1")
-        self.client = OpenAI(api_key=key, base_url=base_url)
+        max_retries = int(os.environ.get("XINFERENCE_EMBED_MAX_RETRIES", "10"))
+        self.client = OpenAI(api_key=key, base_url=base_url, max_retries=max_retries)
         self.model_name = model_name
 
     def encode(self, texts: list):

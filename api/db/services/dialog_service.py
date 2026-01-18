@@ -802,13 +802,37 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
             vtweight=0.3,
         )
         idx = set(idx)
-        if not idx:
-            image_idxs = []
+
+        only_images_request = isinstance(question, str) and ("只返回" in question and "图片" in question)
+
+        def pick_image_idxs(max_n: int = 3) -> list[int]:
+            image_idxs: list[int] = []
             for i, ck in enumerate(kbinfos["chunks"]):
                 if ck.get("image_id") or ck.get("img_id"):
                     image_idxs.append(i)
-                if len(image_idxs) >= 3:
+                if len(image_idxs) >= max_n:
                     break
+            return image_idxs
+
+        if only_images_request:
+            cited_image_idxs: list[int] = []
+            for i in idx:
+                try:
+                    ii = int(i)
+                except Exception:
+                    continue
+                ck = kbinfos["chunks"][ii]
+                if ck.get("image_id") or ck.get("img_id"):
+                    cited_image_idxs.append(ii)
+                if len(cited_image_idxs) >= 3:
+                    break
+
+            image_idxs = cited_image_idxs or pick_image_idxs()
+            if image_idxs:
+                answer = " ".join(f"[ID:{i}]" for i in image_idxs)
+                idx = set(image_idxs)
+        elif not idx:
+            image_idxs = pick_image_idxs()
             if image_idxs:
                 suffix = " ".join(f"[ID:{i}]" for i in image_idxs)
                 answer = (answer.strip() + "\n\n" + suffix) if answer.strip() else suffix
