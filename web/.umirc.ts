@@ -24,6 +24,7 @@ export default defineConfig({
   },
   plugins: [
     '@react-dev-inspector/umi4-plugin',
+    './plugins/ensureTailwindcssOutput',
     '@umijs/plugins/dist/tailwindcss',
   ],
   jsMinifier: 'none', // Fixed the issue that the page displayed an error after packaging lexical with terser
