@@ -1475,7 +1475,7 @@ Success:
 
       "layout_recognize": "DeepDOC",
       "html4excel": false,
-      "image_context_size": 0,
+      "image_context_size": 256,
       "table_context_size": 0,
 
       "graphrag": {

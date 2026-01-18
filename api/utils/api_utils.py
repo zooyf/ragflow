@@ -345,8 +345,8 @@ def get_parser_config(chunk_method, parser_config):
 
     # Define default configurations for each chunking method
     base_defaults = {
-        "table_context_size": 0,
-        "image_context_size": 0,
+        "table_context_size": 256,
+        "image_context_size": 256,
     }
     key_mapping = {
         "naive": {

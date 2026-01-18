@@ -151,6 +151,9 @@ dependencies = [
     "pyairtable>=3.3.0",
     "asana>=5.2.2",
     "python-gitlab>=7.0.0",
+    "docling>=2.68.0",
+    "xinference>=1.17.1",
+    "flagembedding>=1.3.5",
 ]
 
 [dependency-groups]

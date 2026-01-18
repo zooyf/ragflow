@@ -47,9 +47,21 @@ task_executor:
   message_queue_type: 'redis'
 user_default_llm:
   default_models:
+    chat_model:
+      name: 'DeepSeek-R1'
+      factory: 'OpenAI-API-Compatible'
+      api_key: 'sk-jm4ARExgGnSqIIr891Ae07D8B66e4006A9Fb3f1c64115874'
+      base_url: 'http://120.133.54.82:13000/v1'
     embedding_model:
-      api_key: 'xxx'
-      base_url: 'http://localhost:6380'
+      name: 'bge-m3'
+      factory: 'Xinference'
+      api_key: 'xinference'
+      base_url: 'http://localhost:9997/v1'
+    rerank_model:
+      name: 'bge-reranker-v2-m3'
+      factory: 'Xinference'
+      api_key: 'xinference'
+      base_url: 'http://localhost:9997/v1/rerank'
 # postgres:
 #   name: 'rag_flow'
 #   user: 'rag_flow'

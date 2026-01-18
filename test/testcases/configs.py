@@ -42,7 +42,7 @@ DEFAULT_PARSER_CONFIG = {
     "auto_keywords": 0,
     "auto_questions": 0,
     "html4excel": False,
-    "image_context_size": 0,
+    "image_context_size": 256,
     "table_context_size": 0,
     "topn_tags": 3,
     "llm_id": "glm-4-flash@ZHIPU-AI",

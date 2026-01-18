@@ -22,9 +22,17 @@ def normalize_layout_recognizer(layout_recognizer_raw: Any) -> tuple[Any, str | 
     layout_recognizer = layout_recognizer_raw
 
     if isinstance(layout_recognizer_raw, str):
-        lowered = layout_recognizer_raw.lower()
+        lowered = layout_recognizer_raw.strip().lower()
         if lowered.endswith("@mineru"):
             parser_model_name = layout_recognizer_raw.rsplit("@", 1)[0]
             layout_recognizer = "MinerU"
+        elif lowered in {"tcadp parser", "tcadp"}:
+            layout_recognizer = "TCADP"
+        elif lowered in {"plain text", "plaintext", "naive"}:
+            layout_recognizer = "Plain Text"
+        elif lowered in {"deepdoc", "deep doc"}:
+            layout_recognizer = "DeepDOC"
+        elif lowered == "docling":
+            layout_recognizer = "Docling"
 
     return layout_recognizer, parser_model_name

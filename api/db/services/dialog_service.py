@@ -482,6 +482,18 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
 
             answer, idx = repair_bad_citation_formats(answer, kbinfos, idx)
 
+            if not idx:
+                image_idxs = []
+                for i, ck in enumerate(kbinfos["chunks"]):
+                    if ck.get("image_id") or ck.get("img_id"):
+                        image_idxs.append(i)
+                    if len(image_idxs) >= 3:
+                        break
+                if image_idxs:
+                    suffix = " ".join(f"[ID:{i}]" for i in image_idxs)
+                    answer = (answer.strip() + "\n\n" + suffix) if answer.strip() else suffix
+                    idx.update(image_idxs)
+
             idx = set([kbinfos["chunks"][int(i)]["doc_id"] for i in idx])
             recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
             if not recall_docs:
@@ -781,8 +793,27 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
 
     def decorate_answer(answer):
         nonlocal knowledges, kbinfos, sys_prompt
-        answer, idx = retriever.insert_citations(answer, [ck["content_ltks"] for ck in kbinfos["chunks"]], [ck["vector"] for ck in kbinfos["chunks"]],
-                                                 embd_mdl, tkweight=0.7, vtweight=0.3)
+        answer, idx = retriever.insert_citations(
+            answer,
+            [ck["content_ltks"] for ck in kbinfos["chunks"]],
+            [ck["vector"] for ck in kbinfos["chunks"]],
+            embd_mdl,
+            tkweight=0.7,
+            vtweight=0.3,
+        )
+        idx = set(idx)
+        if not idx:
+            image_idxs = []
+            for i, ck in enumerate(kbinfos["chunks"]):
+                if ck.get("image_id") or ck.get("img_id"):
+                    image_idxs.append(i)
+                if len(image_idxs) >= 3:
+                    break
+            if image_idxs:
+                suffix = " ".join(f"[ID:{i}]" for i in image_idxs)
+                answer = (answer.strip() + "\n\n" + suffix) if answer.strip() else suffix
+                idx.update(image_idxs)
+
         idx = set([kbinfos["chunks"][int(i)]["doc_id"] for i in idx])
         recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
         if not recall_docs:
