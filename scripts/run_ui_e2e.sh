@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 HEADLESS="false"
+E2E_MODE="all" # all|backend|frontend
+NO_EXIT="false"
 UI_BASE_URL="http://127.0.0.1:8000"
 API_BASE_URL="http://127.0.0.1:9380"
 
@@ -13,10 +15,21 @@ PASSWORD="Test@123456"
 PDF_PATH="/Users/jasonyu/Documents/shared/Local/ragflow 客户/知识产权部-知识库素材收集/4-友商专利分析报告/【专利情报】国内IVD行业新增授权专利公开情况-20250515.pdf"
 QUESTION="一种封闭式核酸检测耗材及检测方法，只返回内容里的图片"
 
+KB_NAME=""
+KB_ID=""
+DOC_ID=""
+DIALOG_NAME=""
+DIALOG_ID=""
+
+AUTH=""
+ACCESS_TOKEN=""
+USER_INFO=""
+UI_DEV_PID=""
+
 usage() {
   cat <<'USAGE'
 用法：
-  bash scripts/run_ui_e2e.sh [--headless[=true|false]] [--ui-base-url=URL] [--api-base-url=URL] [--email=EMAIL] [--password=PASS] [--pdf-path=PATH] [--question=TEXT]
+  bash scripts/run_ui_e2e.sh [--e2e=all|backend|frontend] [--no-exit[=true|false]] [--headless[=true|false]] [--dialog-id=ID] [--ui-base-url=URL] [--api-base-url=URL] [--email=EMAIL] [--password=PASS] [--pdf-path=PATH] [--question=TEXT]
 
 示例（有头运行，方便看到效果）：
   bash scripts/run_ui_e2e.sh --headless=false
@@ -24,7 +37,17 @@ usage() {
 示例（无头运行）：
   bash scripts/run_ui_e2e.sh --headless
 
+示例（只跑后端 e2e）：
+  bash scripts/run_ui_e2e.sh --e2e=backend
+
+示例（只跑前端 UI e2e，需要已有 dialog id）：
+  bash scripts/run_ui_e2e.sh --e2e=frontend --dialog-id=<DIALOG_ID>
+
+示例（跑完不自动退出，方便手动打开页面查看）：
+  bash scripts/run_ui_e2e.sh --no-exit --headless=false
+
 说明：
+  - 默认：--e2e=all（全流程：后端+前端）
   - 默认：--headless=false（有头）
   - 需要本地服务已启动：RAGFlow(9380)、MinerU(8886)、Xinference(9997)
 USAGE
@@ -36,11 +59,23 @@ for arg in "$@"; do
       usage
       exit 0
       ;;
+    --e2e=*)
+      E2E_MODE="${arg#*=}"
+      ;;
     --headless)
       HEADLESS="true"
       ;;
     --headless=*)
       HEADLESS="${arg#*=}"
+      ;;
+    --no-exit)
+      NO_EXIT="true"
+      ;;
+    --no-exit=*)
+      NO_EXIT="${arg#*=}"
+      ;;
+    --dialog-id=*)
+      DIALOG_ID="${arg#*=}"
       ;;
     --ui-base-url=*)
       UI_BASE_URL="${arg#*=}"
@@ -68,10 +103,26 @@ for arg in "$@"; do
   esac
 done
 
-if [[ ! -f "$PDF_PATH" ]]; then
-  echo "PDF 不存在：$PDF_PATH" >&2
-  exit 1
-fi
+case "$E2E_MODE" in
+  all|backend|frontend)
+    ;;
+  *)
+    echo "未知参数：--e2e=$E2E_MODE（仅支持 all/backend/frontend）" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+is_true() {
+  case "$(echo "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    1|true|yes|y|on)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || { echo "缺少命令：$1" >&2; exit 1; }
@@ -80,48 +131,53 @@ need_cmd() {
 need_cmd uv
 need_cmd curl
 need_cmd rg
-need_cmd npm
-
-echo "[1/5] 检查前端依赖（web/）"
-if [[ ! -d "web/node_modules" ]]; then
-  (cd web && npm ci)
+if [[ "$E2E_MODE" != "backend" ]]; then
+  need_cmd npm
 fi
 
-echo "[2/5] 安装 Playwright 浏览器（如已安装会跳过）"
-(cd web && npx playwright install chromium)
+if [[ "$E2E_MODE" != "frontend" && ! -f "$PDF_PATH" ]]; then
+  echo "PDF 不存在：$PDF_PATH" >&2
+  exit 1
+fi
 
-echo "[3/5] 后端 API e2e：登录、建库、上传、解析、创建聊天应用"
+cleanup() {
+  if [[ -n "${UI_DEV_PID:-}" ]] && kill -0 "$UI_DEV_PID" >/dev/null 2>&1; then
+    echo "停止前端 dev server（pid=$UI_DEV_PID）"
+    kill "$UI_DEV_PID" >/dev/null 2>&1 || true
+  fi
+}
 
-export PYTHONPATH="$ROOT_DIR"
+api_login() {
+  export PYTHONPATH="$ROOT_DIR"
 
-ENC_PASS="$(PYTHONPATH="$ROOT_DIR" uv run python -m api.utils.crypt "$PASSWORD" | head -n1)"
-export EMAIL ENC_PASS
-LOGIN_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  ENC_PASS="$(PYTHONPATH="$ROOT_DIR" uv run python -m api.utils.crypt "$PASSWORD" | head -n1)"
+  export EMAIL ENC_PASS
+  LOGIN_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json, os
 print(json.dumps({"email": os.environ["EMAIL"], "password": os.environ["ENC_PASS"]}, ensure_ascii=False))
 PY
 )"
 
-curl -s -D /tmp/ragflow_login.headers -o /tmp/ragflow_login.json \
-  -H 'Content-Type: application/json' \
-  -X POST "$API_BASE_URL/v1/user/login" \
-  -d "$LOGIN_PAYLOAD"
+  curl -s -D /tmp/ragflow_login.headers -o /tmp/ragflow_login.json \
+    -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/user/login" \
+    -d "$LOGIN_PAYLOAD"
 
-AUTH="$(rg -i '^Authorization:' /tmp/ragflow_login.headers | head -n1 | awk '{print $2}' | tr -d '\r')"
-if [[ -z "$AUTH" ]]; then
-  echo "登录失败，响应如下：" >&2
-  cat /tmp/ragflow_login.json >&2
-  exit 1
-fi
+  AUTH="$(rg -i '^Authorization:' /tmp/ragflow_login.headers | head -n1 | awk '{print $2}' | tr -d '\r')"
+  if [[ -z "$AUTH" ]]; then
+    echo "登录失败，响应如下：" >&2
+    cat /tmp/ragflow_login.json >&2
+    exit 1
+  fi
 
-ACCESS_TOKEN="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  ACCESS_TOKEN="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json
 obj = json.load(open("/tmp/ragflow_login.json"))
 print((obj.get("data") or {}).get("access_token", ""))
 PY
 )"
 
-USER_INFO="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  USER_INFO="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json
 obj = json.load(open("/tmp/ragflow_login.json"))
 data = obj.get("data") or {}
@@ -133,10 +189,54 @@ user_info = {
 print(json.dumps(user_info, ensure_ascii=False))
 PY
 )"
+}
 
-KB_NAME="e2e-mineru-ui-$(date +%Y%m%d-%H%M%S)"
-export KB_NAME
-KB_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+ensure_frontend_deps() {
+  echo "[前端] 检查依赖（web/）"
+  if [[ ! -d "web/node_modules" ]]; then
+    (cd web && npm ci)
+  fi
+}
+
+ensure_playwright() {
+  echo "[前端] 安装 Playwright 浏览器（如已安装会跳过）"
+  (cd web && npx playwright install chromium)
+}
+
+start_ui_dev_server() {
+  if curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
+    echo "[前端] dev server 已在运行：$UI_BASE_URL"
+    return 0
+  fi
+
+  mkdir -p "$ROOT_DIR/logs"
+  local ui_log="$ROOT_DIR/logs/ui_dev_server.log"
+
+  echo "[前端] 启动 dev server：$UI_BASE_URL"
+  (cd web && nohup npm run dev >"$ui_log" 2>&1 & echo $! > /tmp/ragflow_ui_dev.pid)
+  UI_DEV_PID="$(cat /tmp/ragflow_ui_dev.pid)"
+  trap cleanup EXIT
+
+  for _ in $(seq 1 120); do
+    if curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
+      echo "[前端] dev server 已就绪（pid=$UI_DEV_PID，日志：$ui_log）"
+      return 0
+    fi
+    sleep 1
+  done
+
+  echo "[前端] dev server 启动超时（日志：$ui_log）" >&2
+  tail -n 50 "$ui_log" >&2 || true
+  return 1
+}
+
+backend_e2e() {
+  echo "[后端] e2e：登录、建库、上传、解析、创建聊天应用"
+  api_login
+
+  KB_NAME="e2e-mineru-ui-$(date +%Y%m%d-%H%M%S)"
+  export KB_NAME
+  KB_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json, os
 payload = {
   "name": os.environ["KB_NAME"],
@@ -156,46 +256,46 @@ print(json.dumps(payload, ensure_ascii=False))
 PY
 )"
 
-curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
-  -X POST "$API_BASE_URL/v1/kb/create" \
-  -d "$KB_PAYLOAD" > /tmp/ragflow_kb_create.json
+  curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/kb/create" \
+    -d "$KB_PAYLOAD" > /tmp/ragflow_kb_create.json
 
-KB_ID="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  KB_ID="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json
 print(json.load(open("/tmp/ragflow_kb_create.json"))["data"]["kb_id"])
 PY
 )"
 
-curl -s -H "Authorization: $AUTH" \
-  -F "kb_id=$KB_ID" \
-  -F "file=@$PDF_PATH" \
-  "$API_BASE_URL/v1/document/upload" > /tmp/ragflow_doc_upload.json
+  curl -s -H "Authorization: $AUTH" \
+    -F "kb_id=$KB_ID" \
+    -F "file=@$PDF_PATH" \
+    "$API_BASE_URL/v1/document/upload" > /tmp/ragflow_doc_upload.json
 
-DOC_ID="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  DOC_ID="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json
 print(json.load(open("/tmp/ragflow_doc_upload.json"))["data"][0]["id"])
 PY
 )"
 
-export DOC_ID
-RUN_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  export DOC_ID
+  RUN_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json, os
 print(json.dumps({"doc_ids": [os.environ["DOC_ID"]], "run": 1, "delete": True, "apply_kb": True}))
 PY
 )"
 
-curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
-  -X POST "$API_BASE_URL/v1/document/run" \
-  -d "$RUN_PAYLOAD" > /tmp/ragflow_doc_run.json
-
-echo "等待解析完成（可能需要几分钟）..."
-export KB_ID
-for i in $(seq 1 80); do
   curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
-    -X POST "$API_BASE_URL/v1/document/list?kb_id=$KB_ID" \
-    -d '{}' > /tmp/ragflow_doc_list.json
+    -X POST "$API_BASE_URL/v1/document/run" \
+    -d "$RUN_PAYLOAD" > /tmp/ragflow_doc_run.json
 
-  RES="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  echo "[后端] 等待解析完成（可能需要几分钟）..."
+  export KB_ID
+  for i in $(seq 1 80); do
+    curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+      -X POST "$API_BASE_URL/v1/document/list?kb_id=$KB_ID" \
+      -d '{}' > /tmp/ragflow_doc_list.json
+
+    RES="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json, os
 obj = json.load(open("/tmp/ragflow_doc_list.json"))
 items = obj.get("data", {}).get("docs", []) if isinstance(obj.get("data"), dict) else obj.get("data", [])
@@ -207,15 +307,15 @@ else:
   print(f'run={match.get("run")} progress={match.get("progress")} chunk_num={match.get("chunk_num")}')
 PY
 )"
-  echo "[$i] $RES"
-  echo "$RES" | rg -q 'run=3' && break
-  echo "$RES" | rg -q 'run=4' && { echo "解析失败" >&2; exit 1; }
-  sleep 5
-done
+    echo "[$i] $RES"
+    echo "$RES" | rg -q 'run=3' && break
+    echo "$RES" | rg -q 'run=4' && { echo "解析失败" >&2; exit 1; }
+    sleep 5
+  done
 
-DIALOG_NAME="e2e-chat-ui-$(date +%Y%m%d-%H%M%S)"
-export KB_ID DIALOG_NAME
-DIALOG_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  DIALOG_NAME="e2e-chat-ui-$(date +%Y%m%d-%H%M%S)"
+  export KB_ID DIALOG_NAME
+  DIALOG_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json, os
 payload = {
   "name": os.environ["DIALOG_NAME"],
@@ -243,32 +343,119 @@ print(json.dumps(payload, ensure_ascii=False))
 PY
 )"
 
-curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
-  -X POST "$API_BASE_URL/v1/dialog/set" \
-  -d "$DIALOG_PAYLOAD" > /tmp/ragflow_dialog_set.json
+  curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/dialog/set" \
+    -d "$DIALOG_PAYLOAD" > /tmp/ragflow_dialog_set.json
 
-DIALOG_ID="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+  DIALOG_ID="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json
 print(json.load(open("/tmp/ragflow_dialog_set.json"))["data"]["id"])
 PY
 )"
 
-echo "[4/5] 运行 Playwright UI e2e (HEADLESS=${HEADLESS})"
-export UI_BASE_URL
-export E2E_HEADLESS="$HEADLESS"
-export E2E_EMAIL="$EMAIL"
-export E2E_PASSWORD="$PASSWORD"
-export E2E_AUTHORIZATION="$AUTH"
-export E2E_TOKEN="$ACCESS_TOKEN"
-export E2E_USER_INFO="$USER_INFO"
-export E2E_DIALOG_ID="$DIALOG_ID"
-export E2E_QUESTION="$QUESTION"
+  echo "[后端] 验证检索结果包含 image_id"
+  export KB_ID QUESTION
+  RETR_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json, os
+payload = {"kb_id": os.environ["KB_ID"], "question": os.environ["QUESTION"], "top_k": 10, "page": 1, "size": 10}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/chunk/retrieval_test" \
+    -d "$RETR_PAYLOAD" > /tmp/ragflow_retrieval.json
 
-(cd web && npm run e2e:ui)
+  PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+obj = json.load(open("/tmp/ragflow_retrieval.json"))
+chunks = (obj.get("data") or {}).get("chunks", [])
+with_image = [c for c in chunks if c.get("image_id")]
+print("chunks=", len(chunks), "with_image=", len(with_image))
+if not with_image:
+  raise SystemExit("retrieval_test 未返回包含 image_id 的 chunk")
+PY
 
-echo "[5/5] 完成"
-echo "KB_NAME=$KB_NAME"
-echo "KB_ID=$KB_ID"
-echo "DOC_ID=$DOC_ID"
-echo "DIALOG_NAME=$DIALOG_NAME"
+  echo "[后端] 验证问答最终包含 [ID:n]（只返回图片）"
+  ASK_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json, os
+payload = {"question": os.environ["QUESTION"], "kb_ids": [os.environ["KB_ID"]]}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+
+  curl -sN --max-time 600 -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/conversation/ask" \
+    -d "$ASK_PAYLOAD" > /tmp/ragflow_ask_stream.txt
+
+  rg -q "\\[ID:" /tmp/ragflow_ask_stream.txt || { echo "问答输出未包含 [ID:n]" >&2; exit 1; }
+}
+
+frontend_e2e() {
+  if [[ -z "$DIALOG_ID" ]]; then
+    DIALOG_ID="${E2E_DIALOG_ID:-}"
+  fi
+  if [[ -z "$DIALOG_ID" ]]; then
+    echo "缺少 dialog id：请使用 --dialog-id=... 或设置环境变量 E2E_DIALOG_ID" >&2
+    exit 2
+  fi
+
+  if [[ -z "$AUTH" ]]; then
+    api_login
+  fi
+
+  ensure_frontend_deps
+  ensure_playwright
+
+  if is_true "$NO_EXIT"; then
+    start_ui_dev_server
+  fi
+
+  echo "[前端] 运行 Playwright UI e2e (HEADLESS=${HEADLESS})"
+  export UI_BASE_URL
+  export E2E_HEADLESS="$HEADLESS"
+  export E2E_EMAIL="$EMAIL"
+  export E2E_PASSWORD="$PASSWORD"
+  export E2E_AUTHORIZATION="$AUTH"
+  export E2E_TOKEN="$ACCESS_TOKEN"
+  export E2E_USER_INFO="$USER_INFO"
+  export E2E_DIALOG_ID="$DIALOG_ID"
+  export E2E_QUESTION="$QUESTION"
+
+  (cd web && npm run e2e:ui)
+}
+
+case "$E2E_MODE" in
+  all)
+    backend_e2e
+    frontend_e2e
+    ;;
+  backend)
+    backend_e2e
+    ;;
+  frontend)
+    frontend_e2e
+    ;;
+esac
+
+echo "[完成]"
+echo "E2E_MODE=$E2E_MODE"
+echo "UI_BASE_URL=$UI_BASE_URL"
+echo "API_BASE_URL=$API_BASE_URL"
+if [[ -n "$KB_NAME" ]]; then echo "KB_NAME=$KB_NAME"; fi
+if [[ -n "$KB_ID" ]]; then echo "KB_ID=$KB_ID"; fi
+if [[ -n "$DOC_ID" ]]; then echo "DOC_ID=$DOC_ID"; fi
+if [[ -n "$DIALOG_NAME" ]]; then echo "DIALOG_NAME=$DIALOG_NAME"; fi
 echo "DIALOG_ID=$DIALOG_ID"
+
+if is_true "$NO_EXIT"; then
+  echo
+  echo "已开启不自动退出："
+  if [[ -n "$DIALOG_ID" ]]; then
+    echo "- 可手动打开：$UI_BASE_URL/next-chat/$DIALOG_ID"
+    echo "- 登录账号：$EMAIL"
+  fi
+  echo "- 退出脚本：Ctrl+C"
+  while true; do
+    sleep 3600
+  done
+fi

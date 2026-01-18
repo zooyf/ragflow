@@ -204,8 +204,10 @@ rg -n "\[ID" /tmp/ragflow_ask_stream.txt
 - 观察引用区是否展示图片。
 
 ## UI e2e（Playwright，一键）
-> 该脚本会自动：登录→建库→上传→解析→创建聊天应用→启动前端→跑 UI e2e。  
-> 默认有头运行，方便看到浏览器操作过程；加 `--headless` 可无头运行。
+> 该脚本支持 3 种模式：只后端、只前端、全部（默认）。  
+> 只前端模式需要指定已有 `dialog_id`（可先跑一次后端/全部模式获得）。
+
+全部（后端+前端，默认）：
 ```bash
 bash scripts/run_ui_e2e.sh --headless=false
 ```
@@ -213,4 +215,19 @@ bash scripts/run_ui_e2e.sh --headless=false
 无头运行：
 ```bash
 bash scripts/run_ui_e2e.sh --headless
+```
+
+只后端（登录→建库→上传→解析→建聊天应用，并验证检索/问答含图）：
+```bash
+bash scripts/run_ui_e2e.sh --e2e=backend
+```
+
+只前端（UI e2e，仅跑 Playwright；需要已有 dialog id）：
+```bash
+bash scripts/run_ui_e2e.sh --e2e=frontend --dialog-id=<DIALOG_ID> --headless=false
+```
+
+跑完不自动退出（方便手动打开页面查看）：
+```bash
+bash scripts/run_ui_e2e.sh --no-exit --headless=false
 ```
