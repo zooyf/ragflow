@@ -77,8 +77,8 @@ HTTP_APP_KEY = None
 GITHUB_OAUTH = None
 FEISHU_OAUTH = None
 OAUTH_CONFIG = None
-DOC_ENGINE = os.getenv('DOC_ENGINE', 'elasticsearch')
-DOC_ENGINE_INFINITY = (DOC_ENGINE.lower() == "infinity")
+DOC_ENGINE = os.getenv("DOC_ENGINE", "elasticsearch")
+DOC_ENGINE_INFINITY = DOC_ENGINE.lower() == "infinity"
 
 
 docStoreConn = None
@@ -122,16 +122,19 @@ EMBEDDING_BATCH_SIZE: int = 16
 
 PARALLEL_DEVICES: int = 0
 
-STORAGE_IMPL_TYPE = os.getenv('STORAGE_IMPL', 'MINIO')
+STORAGE_IMPL_TYPE = os.getenv("STORAGE_IMPL", "MINIO")
 STORAGE_IMPL = None
+
 
 def get_svr_queue_name(priority: int) -> str:
     if priority == 0:
         return SVR_QUEUE_NAME
     return f"{SVR_QUEUE_NAME}_{priority}"
 
+
 def get_svr_queue_names():
     return [get_svr_queue_name(priority) for priority in [1, 0]]
+
 
 def _get_or_create_secret_key():
     secret_key = os.environ.get("RAGFLOW_SECRET_KEY")
@@ -149,6 +152,7 @@ def _get_or_create_secret_key():
     new_key = secrets.token_hex(32)
     logging.warning("SECURITY WARNING: Using auto-generated SECRET_KEY.")
     return new_key
+
 
 class StorageFactory:
     storage_mapping = {
@@ -196,7 +200,8 @@ def init_settings():
 
     global PARSERS
     PARSERS = llm_settings.get(
-        "parsers", "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag"
+        "parsers",
+        "naive:General,qa:Q&A,resume:Resume,manual:Manual,outlined:Outlined,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag",
     )
 
     global CHAT_MDL, EMBEDDING_MDL, RERANK_MDL, ASR_MDL, IMAGE2TEXT_MDL
@@ -229,7 +234,6 @@ def init_settings():
     global SECRET_KEY
     SECRET_KEY = _get_or_create_secret_key()
 
-
     # authentication
     authentication_conf = get_base_config("authentication", {})
 
@@ -243,7 +247,7 @@ def init_settings():
 
     global DOC_ENGINE, DOC_ENGINE_INFINITY, docStoreConn, ES, OB, OS, INFINITY
     DOC_ENGINE = os.environ.get("DOC_ENGINE", "elasticsearch")
-    DOC_ENGINE_INFINITY = (DOC_ENGINE.lower() == "infinity")
+    DOC_ENGINE_INFINITY = DOC_ENGINE.lower() == "infinity"
     lower_case_doc_engine = DOC_ENGINE.lower()
     if lower_case_doc_engine == "elasticsearch":
         ES = get_base_config("es", {})
@@ -270,34 +274,32 @@ def init_settings():
         msgStoreConn = memory_infinity_conn.InfinityConnection()
 
     global AZURE, S3, MINIO, OSS, GCS
-    if STORAGE_IMPL_TYPE in ['AZURE_SPN', 'AZURE_SAS']:
+    if STORAGE_IMPL_TYPE in ["AZURE_SPN", "AZURE_SAS"]:
         AZURE = get_base_config("azure", {})
-    elif STORAGE_IMPL_TYPE == 'AWS_S3':
+    elif STORAGE_IMPL_TYPE == "AWS_S3":
         S3 = get_base_config("s3", {})
-    elif STORAGE_IMPL_TYPE == 'MINIO':
+    elif STORAGE_IMPL_TYPE == "MINIO":
         MINIO = decrypt_database_config(name="minio")
-    elif STORAGE_IMPL_TYPE == 'OSS':
+    elif STORAGE_IMPL_TYPE == "OSS":
         OSS = get_base_config("oss", {})
-    elif STORAGE_IMPL_TYPE == 'GCS':
+    elif STORAGE_IMPL_TYPE == "GCS":
         GCS = get_base_config("gcs", {})
 
     global STORAGE_IMPL
     storage_impl = StorageFactory.create(Storage[STORAGE_IMPL_TYPE])
-    
+
     # Define crypto settings
     crypto_enabled = os.environ.get("RAGFLOW_CRYPTO_ENABLED", "false").lower() == "true"
-    
+
     # Check if encryption is enabled
     if crypto_enabled:
         try:
             from rag.utils.encrypted_storage import create_encrypted_storage
+
             algorithm = os.environ.get("RAGFLOW_CRYPTO_ALGORITHM", "aes-256-cbc")
             crypto_key = os.environ.get("RAGFLOW_CRYPTO_KEY")
-            
-            STORAGE_IMPL = create_encrypted_storage(storage_impl, 
-                algorithm=algorithm, 
-                key=crypto_key, 
-                encryption_enabled=crypto_enabled)
+
+            STORAGE_IMPL = create_encrypted_storage(storage_impl, algorithm=algorithm, key=crypto_key, encryption_enabled=crypto_enabled)
         except Exception as e:
             logging.error(f"Failed to initialize encrypted storage: {e}")
             STORAGE_IMPL = storage_impl
@@ -334,15 +336,18 @@ def init_settings():
     DOC_BULK_SIZE = int(os.environ.get("DOC_BULK_SIZE", 4))
     EMBEDDING_BATCH_SIZE = int(os.environ.get("EMBEDDING_BATCH_SIZE", 16))
 
+
 def check_and_install_torch():
     global PARALLEL_DEVICES
     try:
         pip_install_torch()
         import torch.cuda
+
         PARALLEL_DEVICES = torch.cuda.device_count()
         logging.info(f"found {PARALLEL_DEVICES} gpus")
     except Exception:
         logging.info("can't import package 'torch'")
+
 
 def _parse_model_entry(entry):
     if isinstance(entry, str):
@@ -374,7 +379,7 @@ def _resolve_per_model_config(entry_dict, backup_factory, backup_api_key, backup
         "base_url": m_base_url,
     }
 
+
 def print_rag_settings():
     logging.info(f"MAX_CONTENT_LENGTH: {DOC_MAXIMUM_SIZE}")
     logging.info(f"MAX_FILE_COUNT_PER_USER: {int(os.environ.get('MAX_FILE_NUM_PER_USER', 0))}")
-

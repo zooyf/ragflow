@@ -32,6 +32,7 @@ import pdfplumber
 import requests
 from PIL import Image
 from strenum import StrEnum
+from common.token_utils import num_tokens_from_string
 
 from deepdoc.parser.pdf_parser import RAGFlowPdfParser
 
@@ -52,26 +53,26 @@ class MinerUContentType(StrEnum):
 
 # Mapping from language names to MinerU language codes
 LANGUAGE_TO_MINERU_MAP = {
-    'English': 'en',
-    'Chinese': 'ch',
-    'Traditional Chinese': 'chinese_cht',
-    'Russian': 'east_slavic',
-    'Ukrainian': 'east_slavic',
-    'Indonesian': 'latin',
-    'Spanish': 'latin',
-    'Vietnamese': 'latin',
-    'Japanese': 'japan',
-    'Korean': 'korean',
-    'Portuguese BR': 'latin',
-    'German': 'latin',
-    'French': 'latin',
-    'Italian': 'latin',
-    'Tamil': 'ta',
-    'Telugu': 'te',
-    'Kannada': 'ka',
-    'Thai': 'th',
-    'Greek': 'el',
-    'Hindi': 'devanagari',
+    "English": "en",
+    "Chinese": "ch",
+    "Traditional Chinese": "chinese_cht",
+    "Russian": "east_slavic",
+    "Ukrainian": "east_slavic",
+    "Indonesian": "latin",
+    "Spanish": "latin",
+    "Vietnamese": "latin",
+    "Japanese": "japan",
+    "Korean": "korean",
+    "Portuguese BR": "latin",
+    "German": "latin",
+    "French": "latin",
+    "Italian": "latin",
+    "Tamil": "ta",
+    "Telugu": "te",
+    "Kannada": "ka",
+    "Thai": "th",
+    "Greek": "el",
+    "Hindi": "devanagari",
 }
 
 
@@ -220,14 +221,10 @@ class MinerUParser(RAGFlowPdfParser):
 
         return True, reason
 
-    def _run_mineru(
-        self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Optional[Callable] = None
-    ) -> Path:
+    def _run_mineru(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Optional[Callable] = None) -> Path:
         return self._run_mineru_api(input_path, output_dir, options, callback)
 
-    def _run_mineru_api(
-        self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Optional[Callable] = None
-    ) -> Path:
+    def _run_mineru_api(self, input_path: Path, output_dir: Path, options: MinerUParseOptions, callback: Optional[Callable] = None) -> Path:
         pdf_file_path = str(input_path)
 
         if not os.path.exists(pdf_file_path):
@@ -270,8 +267,7 @@ class MinerUParser(RAGFlowPdfParser):
             self.logger.info(f"[MinerU] invoke api: {self.mineru_api}/file_parse backend={options.backend} server_url={data.get('server_url')}")
             if callback:
                 callback(0.20, f"[MinerU] invoke api: {self.mineru_api}/file_parse")
-            response = requests.post(url=f"{self.mineru_api}/file_parse", files=files, data=data, headers=headers,
-                                     timeout=1800)
+            response = requests.post(url=f"{self.mineru_api}/file_parse", files=files, data=data, headers=headers, timeout=1800)
 
             response.raise_for_status()
             if response.headers.get("Content-Type") == "application/zip":
@@ -301,8 +297,7 @@ class MinerUParser(RAGFlowPdfParser):
         try:
             with pdfplumber.open(fnm) if isinstance(fnm, (str, PathLike)) else pdfplumber.open(BytesIO(fnm)) as pdf:
                 self.pdf = pdf
-                self.page_images = [p.to_image(resolution=72 * zoomin, antialias=True).original for _, p in
-                                    enumerate(self.pdf.pages[page_from:page_to])]
+                self.page_images = [p.to_image(resolution=72 * zoomin, antialias=True).original for _, p in enumerate(self.pdf.pages[page_from:page_to])]
         except Exception as e:
             self.page_images = None
             self.total_page = 0
@@ -364,8 +359,7 @@ class MinerUParser(RAGFlowPdfParser):
         pos = poss[-1]
         last_page_idx = pos[0][-1]
         if not (0 <= last_page_idx < page_count):
-            self.logger.warning(
-                f"[MinerU] Last page index {last_page_idx} out of range for {page_count} pages; skipping crop.")
+            self.logger.warning(f"[MinerU] Last page index {last_page_idx} out of range for {page_count} pages; skipping crop.")
             if need_position:
                 return None, None
             return
@@ -391,12 +385,10 @@ class MinerUParser(RAGFlowPdfParser):
                 if 0 <= pn - 1 < page_count:
                     bottom += self.page_images[pn - 1].size[1]
                 else:
-                    self.logger.warning(
-                        f"[MinerU] Page index {pn}-1 out of range for {page_count} pages during crop; skipping height accumulation.")
+                    self.logger.warning(f"[MinerU] Page index {pn}-1 out of range for {page_count} pages during crop; skipping height accumulation.")
 
             if not (0 <= pns[0] < page_count):
-                self.logger.warning(
-                    f"[MinerU] Base page index {pns[0]} out of range for {page_count} pages during crop; skipping this segment.")
+                self.logger.warning(f"[MinerU] Base page index {pns[0]} out of range for {page_count} pages during crop; skipping this segment.")
                 continue
 
             img0 = self.page_images[pns[0]]
@@ -409,8 +401,7 @@ class MinerUParser(RAGFlowPdfParser):
             bottom -= img0.size[1]
             for pn in pns[1:]:
                 if not (0 <= pn < page_count):
-                    self.logger.warning(
-                        f"[MinerU] Page index {pn} out of range for {page_count} pages during crop; skipping this page.")
+                    self.logger.warning(f"[MinerU] Page index {pn} out of range for {page_count} pages during crop; skipping this page.")
                     continue
                 page = self.page_images[pn]
                 x0, y0, x1, y1 = int(left), 0, int(right), int(min(bottom, page.size[1]))
@@ -454,8 +445,7 @@ class MinerUParser(RAGFlowPdfParser):
             poss.append(([int(p) - 1 for p in pn.split("-")], left, right, top, bottom))
         return poss
 
-    def _read_output(self, output_dir: Path, file_stem: str, method: str = "auto", backend: str = "pipeline") -> list[
-        dict[str, Any]]:
+    def _read_output(self, output_dir: Path, file_stem: str, method: str = "auto", backend: str = "pipeline") -> list[dict[str, Any]]:
         json_file = None
         subdir = None
         attempted = []
@@ -513,13 +503,9 @@ class MinerUParser(RAGFlowPdfParser):
                 case MinerUContentType.TEXT:
                     section = output.get("text", "")
                 case MinerUContentType.TABLE:
-                    section = output.get("table_body", "") + "\n".join(output.get("table_caption", [])) + "\n".join(
-                        output.get("table_footnote", []))
-                    if not section.strip():
-                        section = "FAILED TO PARSE TABLE"
+                    continue
                 case MinerUContentType.IMAGE:
-                    section = "".join(output.get("image_caption", [])) + "\n" + "".join(
-                        output.get("image_footnote", []))
+                    continue
                 case MinerUContentType.EQUATION:
                     section = output.get("text", "")
                 case MinerUContentType.CODE:
@@ -538,32 +524,133 @@ class MinerUParser(RAGFlowPdfParser):
         return sections
 
     def _transfer_to_tables(self, outputs: list[dict[str, Any]]):
-        return []
+        def _bbox_to_positions(bx: dict[str, Any]) -> list[tuple[int, float, float, float, float]]:
+            try:
+                page_idx = int(bx.get("page_idx", -1))
+            except Exception:
+                return []
+            bbox = bx.get("bbox")
+            if not bbox or not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                return []
+
+            x0, top, x1, bott = bbox
+
+            if hasattr(self, "page_images") and self.page_images and 0 <= page_idx < len(self.page_images):
+                page_width, page_height = self.page_images[page_idx].size
+                x0 = (x0 / 1000.0) * page_width
+                x1 = (x1 / 1000.0) * page_width
+                top = (top / 1000.0) * page_height
+                bott = (bott / 1000.0) * page_height
+
+            return [(page_idx + getattr(self, "page_from", 0), x0, x1, top, bott)]
+
+        def _load_image(image_path: Any) -> Image.Image | None:
+            if not image_path or not isinstance(image_path, str):
+                return None
+            try:
+                return Image.open(image_path).convert("RGB")
+            except Exception as e:
+                self.logger.warning(f"[MinerU] 无法读取图片：{image_path}（{e}）")
+                return None
+
+        def _as_text_lines(val: Any) -> str:
+            if val is None:
+                return ""
+            if isinstance(val, str):
+                return val
+            if isinstance(val, list):
+                parts = [v for v in val if isinstance(v, str) and v.strip()]
+                return "\n".join(parts)
+            return ""
+
+        def _is_title(text: str) -> bool:
+            t = (text or "").strip()
+            if not t:
+                return False
+            if len(t) > 80:
+                return False
+            return bool(re.match(r"^\s*\d{1,3}[、.．]\s*\S", t) or re.match(r"^\s*[一二三四五六七八九十百]+[、.．]\s*\S", t) or re.match(r"^\s*第[一二三四五六七八九十百0-9]+[章节条]\S*", t))
+
+        def _collect_prev_text_context(
+            items: list[dict[str, Any]],
+            start_idx: int,
+            page_idx: int,
+            max_tokens: int = 256,
+        ) -> str:
+            buf: list[str] = []
+            tokens = 0
+            for j in range(start_idx - 1, -1, -1):
+                it = items[j]
+                if it.get("page_idx") != page_idx:
+                    break
+                if it.get("type") != MinerUContentType.TEXT:
+                    continue
+                txt = (it.get("text") or "").strip()
+                if not txt:
+                    continue
+                buf.append(txt)
+                tokens += max(0, num_tokens_from_string(txt))
+                if _is_title(txt):
+                    break
+                if tokens >= max_tokens:
+                    break
+            buf.reverse()
+            return "\n".join(buf).strip()
+
+        tables = []
+        for i, output in enumerate(outputs):
+            output_type = output.get("type")
+            if output_type == MinerUContentType.DISCARDED:
+                continue
+
+            if output_type == MinerUContentType.TABLE:
+                table_body = output.get("table_body", "") or ""
+                caption = _as_text_lines(output.get("table_caption"))
+                footnote = _as_text_lines(output.get("table_footnote"))
+                text = "\n".join([p for p in [table_body, caption, footnote] if p]).strip()
+                if not text:
+                    text = "FAILED TO PARSE TABLE"
+                img = _load_image(output.get("table_img_path"))
+                tables.append(((img, text), _bbox_to_positions(output)))
+                continue
+
+            if output_type == MinerUContentType.IMAGE:
+                caption = _as_text_lines(output.get("image_caption")).strip()
+                footnote = _as_text_lines(output.get("image_footnote")).strip()
+                prev_ctx = _collect_prev_text_context(outputs, i, int(output.get("page_idx", -1)), max_tokens=256)
+
+                parts = [p for p in [prev_ctx, caption, footnote] if p]
+                text = "\n".join(parts).strip() if parts else "IMAGE"
+                img = _load_image(output.get("img_path"))
+                tables.append(((img, [text]), _bbox_to_positions(output)))
+                continue
+
+        return tables
 
     def parse_pdf(
-            self,
-            filepath: str | PathLike[str],
-            binary: BytesIO | bytes,
-            callback: Optional[Callable] = None,
-            *,
-            output_dir: Optional[str] = None,
-            backend: str = "pipeline",
-            server_url: Optional[str] = None,
-            delete_output: bool = True,
-            parse_method: str = "raw",
-            **kwargs,
+        self,
+        filepath: str | PathLike[str],
+        binary: BytesIO | bytes,
+        callback: Optional[Callable] = None,
+        *,
+        output_dir: Optional[str] = None,
+        backend: str = "pipeline",
+        server_url: Optional[str] = None,
+        delete_output: bool = True,
+        parse_method: str = "raw",
+        **kwargs,
     ) -> tuple:
         import shutil
 
         temp_pdf = None
         created_tmp_dir = False
 
-        parser_cfg = kwargs.get('parser_config', {})
-        lang = parser_cfg.get('mineru_lang') or kwargs.get('lang', 'English')
-        mineru_lang_code = LANGUAGE_TO_MINERU_MAP.get(lang, 'ch')  # Defaults to Chinese if not matched
-        mineru_method_raw_str = parser_cfg.get('mineru_parse_method', 'auto')
-        enable_formula = parser_cfg.get('mineru_formula_enable', True)
-        enable_table = parser_cfg.get('mineru_table_enable', True)
+        parser_cfg = kwargs.get("parser_config", {})
+        lang = parser_cfg.get("mineru_lang") or kwargs.get("lang", "English")
+        mineru_lang_code = LANGUAGE_TO_MINERU_MAP.get(lang, "ch")  # Defaults to Chinese if not matched
+        mineru_method_raw_str = parser_cfg.get("mineru_parse_method", "auto")
+        enable_formula = parser_cfg.get("mineru_formula_enable", True)
+        enable_table = parser_cfg.get("mineru_table_enable", True)
 
         # remove spaces, or mineru crash, and _read_output fail too
         file_path = Path(filepath)

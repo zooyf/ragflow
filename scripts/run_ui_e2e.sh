@@ -242,7 +242,7 @@ backend_e2e() {
 import json, os
 payload = {
   "name": os.environ["KB_NAME"],
-  "parser_id": "naive",
+  "parser_id": "outlined",
   "parser_config": {
     "layout_recognize": "mineru-from-env-1@MinerU",
     "chunk_token_num": 512,
@@ -390,6 +390,94 @@ PY
     -d "$ASK_PAYLOAD" > /tmp/ragflow_ask_stream.txt
 
   rg -q "\\[ID:" /tmp/ragflow_ask_stream.txt || { echo "问答输出未包含 [ID:n]" >&2; exit 1; }
+
+  echo "[后端] 验证只返回图片时优先返回“摘要附图”本体（doc_type=image，且与 CN112877192B 匹配）"
+  PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+import re
+
+path = "/tmp/ragflow_ask_stream.txt"
+last = None
+with open(path, "r", encoding="utf-8", errors="ignore") as f:
+    for line in f:
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:") :].strip()
+        try:
+            obj = json.loads(payload)
+        except Exception:
+            continue
+        data = obj.get("data")
+        if isinstance(data, dict) and isinstance(data.get("reference"), dict):
+            last = obj
+
+assert last, "未在流式输出中找到 reference"
+answer = (last.get("data") or {}).get("answer") or ""
+refs = (last.get("data") or {}).get("reference") or {}
+chunks = refs.get("chunks") or []
+ids = [int(x) for x in re.findall(r"\[ID:(\d+)\]", answer)]
+
+assert ids, f"未解析到 [ID:n]：{answer!r}"
+assert chunks, "reference.chunks 为空"
+
+first_idx = ids[0]
+assert 0 <= first_idx < len(chunks), f"ID 越界：{first_idx} / {len(chunks)}"
+first = chunks[first_idx]
+
+doc_type = str(first.get("doc_type") or "").strip().lower()
+assert doc_type == "image", f"期望 doc_type=image，实际为：{first.get('doc_type')!r}"
+
+content = first.get("content") or ""
+if ("CN112877192B" not in content) and ("一种封闭式核酸检测耗材及检测方法" not in content):
+    raise AssertionError("返回的图片 chunk 未匹配 CN112877192B/标题，可能选错图片")
+
+image_id = first.get("image_id") or ""
+assert image_id, "reference.chunks[ID] 未包含 image_id"
+print(image_id)
+PY
+
+  IMAGE_ID="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+import re
+
+last = None
+for line in open("/tmp/ragflow_ask_stream.txt", "r", encoding="utf-8", errors="ignore"):
+    line = line.strip()
+    if not line.startswith("data:"):
+        continue
+    payload = line[len("data:") :].strip()
+    try:
+        obj = json.loads(payload)
+    except Exception:
+        continue
+    data = obj.get("data")
+    if isinstance(data, dict) and isinstance(data.get("reference"), dict):
+        last = obj
+
+assert last, "未在流式输出中找到 reference"
+answer = (last.get("data") or {}).get("answer") or ""
+chunks = ((last.get("data") or {}).get("reference") or {}).get("chunks") or []
+ids = [int(x) for x in re.findall(r"\[ID:(\d+)\]", answer)]
+idx = ids[0]
+print((chunks[idx].get("image_id") or "").strip())
+PY
+)"
+  if [[ -z "$IMAGE_ID" ]]; then
+    echo "未解析到 image_id，无法验证图片尺寸" >&2
+    exit 1
+  fi
+
+  OUT_IMG="/tmp/ragflow_only_image_first.jpg"
+  curl -s -H "Authorization: $AUTH" "$API_BASE_URL/v1/document/image/$IMAGE_ID" -o "$OUT_IMG"
+  PYTHONPATH="$ROOT_DIR" uv run python - <<PY
+from PIL import Image
+im = Image.open("$OUT_IMG")
+w, h = im.size
+print("only_image_first_size", (w, h))
+assert w > h, "期望返回的摘要附图为横向图（w>h）"
+assert w >= 200 and h >= 80, "返回图片尺寸过小，疑似误选文本截屏/无效图"
+PY
 }
 
 frontend_e2e() {

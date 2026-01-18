@@ -39,8 +39,7 @@ from graphrag.general.mind_map_extractor import MindMapExtractor
 from rag.app.resume import forbidden_select_fields4resume
 from rag.app.tag import label_question
 from rag.nlp.search import index_name
-from rag.prompts.generator import chunks_format, citation_prompt, cross_languages, full_question, kb_prompt, keyword_extraction, message_fit_in, \
-    PROMPT_JINJA_ENV, ASK_SUMMARY
+from rag.prompts.generator import chunks_format, citation_prompt, cross_languages, full_question, kb_prompt, keyword_extraction, message_fit_in, PROMPT_JINJA_ENV, ASK_SUMMARY
 from common.token_utils import num_tokens_from_string
 from rag.utils.tavily_conn import Tavily
 from common.string_utils import remove_redundant_spaces
@@ -201,7 +200,7 @@ async def async_chat_solo(dialog, messages, stream=True):
         answer = ""
         async for ans in chat_mdl.async_chat_streamly(prompt_config.get("system", ""), msg, dialog.llm_setting):
             answer = ans
-            delta_ans = ans[len(last_ans):]
+            delta_ans = ans[len(last_ans) :]
             if num_tokens_from_string(delta_ans) < 16:
                 continue
             last_ans = answer
@@ -316,7 +315,7 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
     retriever = settings.retriever
     questions = [m["content"] for m in messages if m["role"] == "user"][-3:]
     attachments = kwargs["doc_ids"].split(",") if "doc_ids" in kwargs else []
-    attachments_= ""
+    attachments_ = ""
     if "doc_ids" in messages[-1]:
         attachments = messages[-1]["doc_ids"]
     if "files" in messages[-1]:
@@ -421,8 +420,7 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
                 kbinfos["chunks"].extend(tav_res["chunks"])
                 kbinfos["doc_aggs"].extend(tav_res["doc_aggs"])
             if prompt_config.get("use_kg"):
-                ck = settings.kg_retriever.retrieval(" ".join(questions), tenant_ids, dialog.kb_ids, embd_mdl,
-                                                       LLMBundle(dialog.tenant_id, LLMType.CHAT))
+                ck = settings.kg_retriever.retrieval(" ".join(questions), tenant_ids, dialog.kb_ids, embd_mdl, LLMBundle(dialog.tenant_id, LLMType.CHAT))
                 if ck["content_with_weight"]:
                     kbinfos["chunks"].insert(0, ck)
 
@@ -433,15 +431,14 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
     retrieval_ts = timer()
     if not knowledges and prompt_config.get("empty_response"):
         empty_res = prompt_config["empty_response"]
-        yield {"answer": empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions),
-               "audio_binary": tts(tts_mdl, empty_res)}
+        yield {"answer": empty_res, "reference": kbinfos, "prompt": "\n\n### Query:\n%s" % " ".join(questions), "audio_binary": tts(tts_mdl, empty_res)}
         yield {"answer": prompt_config["empty_response"], "reference": kbinfos}
         return
 
     kwargs["knowledge"] = "\n------\n" + "\n\n------\n\n".join(knowledges)
     gen_conf = dialog.llm_setting
 
-    msg = [{"role": "system", "content": prompt_config["system"].format(**kwargs)+attachments_}]
+    msg = [{"role": "system", "content": prompt_config["system"].format(**kwargs) + attachments_}]
     prompt4citation = ""
     if knowledges and (prompt_config.get("quote", True) and kwargs.get("quote", True)):
         prompt4citation = citation_prompt()
@@ -482,13 +479,65 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
 
             answer, idx = repair_bad_citation_formats(answer, kbinfos, idx)
 
-            if not idx:
-                image_idxs = []
+            only_images_request = isinstance(questions[-1], str) and ("只返回" in questions[-1] and "图片" in questions[-1])
+
+            def has_image(ck) -> bool:
+                return bool(ck.get("image_id") or ck.get("img_id"))
+
+            def is_image_doc(ck) -> bool:
+                doc_type = ck.get("doc_type_kwd") or ck.get("doc_type") or ""
+                return str(doc_type).strip().lower() == "image"
+
+            def pick_image_idxs(max_n: int = 3) -> list[int]:
+                image_idxs: list[int] = []
                 for i, ck in enumerate(kbinfos["chunks"]):
-                    if ck.get("image_id") or ck.get("img_id"):
+                    if is_image_doc(ck) and has_image(ck):
                         image_idxs.append(i)
-                    if len(image_idxs) >= 3:
+                    if len(image_idxs) >= max_n:
                         break
+                if image_idxs:
+                    return image_idxs
+
+                for i, ck in enumerate(kbinfos["chunks"]):
+                    if has_image(ck):
+                        image_idxs.append(i)
+                    if len(image_idxs) >= max_n:
+                        break
+                return image_idxs
+
+            if only_images_request:
+                cited_order: list[int] = []
+                for match in re.finditer(r"\[ID:([0-9]+)\]", answer):
+                    ii = int(match.group(1))
+                    if 0 <= ii < len(kbinfos["chunks"]):
+                        cited_order.append(ii)
+
+                source_idxs = cited_order or sorted(idx)
+
+                cited_image_idxs: list[int] = []
+                for ii in source_idxs:
+                    ck = kbinfos["chunks"][ii]
+                    if is_image_doc(ck) and has_image(ck):
+                        cited_image_idxs.append(ii)
+                    if len(cited_image_idxs) >= 3:
+                        break
+
+                if not cited_image_idxs:
+                    for ii in source_idxs:
+                        ck = kbinfos["chunks"][ii]
+                        if has_image(ck):
+                            cited_image_idxs.append(ii)
+                        if len(cited_image_idxs) >= 3:
+                            break
+
+                image_idxs = cited_image_idxs or pick_image_idxs()
+                if image_idxs:
+                    answer = " ".join(f"[ID:{i}]" for i in image_idxs)
+                    idx = set(image_idxs)
+                else:
+                    idx = set([])
+            elif not idx:
+                image_idxs = pick_image_idxs()
                 if image_idxs:
                     suffix = " ".join(f"[ID:{i}]" for i in image_idxs)
                     answer = (answer.strip() + "\n\n" + suffix) if answer.strip() else suffix
@@ -545,8 +594,7 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
 
     if langfuse_tracer:
         langfuse_generation = langfuse_tracer.start_generation(
-            trace_context=trace_context, name="chat", model=llm_model_config["llm_name"],
-            input={"prompt": prompt, "prompt4citation": prompt4citation, "messages": msg}
+            trace_context=trace_context, name="chat", model=llm_model_config["llm_name"], input={"prompt": prompt, "prompt4citation": prompt4citation, "messages": msg}
         )
 
     if stream:
@@ -556,12 +604,12 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
             if thought:
                 ans = re.sub(r"^.*</think>", "", ans, flags=re.DOTALL)
             answer = ans
-            delta_ans = ans[len(last_ans):]
+            delta_ans = ans[len(last_ans) :]
             if num_tokens_from_string(delta_ans) < 16:
                 continue
             last_ans = answer
             yield {"answer": thought + answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans)}
-        delta_ans = answer[len(last_ans):]
+        delta_ans = answer[len(last_ans) :]
         if delta_ans:
             yield {"answer": thought + answer, "reference": {}, "audio_binary": tts(tts_mdl, delta_ans)}
         yield decorate_answer(thought + answer)
@@ -666,9 +714,7 @@ Please write the SQL, only SQL, without any other explanations or text.
 
     # compose Markdown table
     columns = (
-            "|" + "|".join(
-        [re.sub(r"(/.*|（[^（）]+）)", "", field_map.get(tbl["columns"][i]["name"], tbl["columns"][i]["name"])) for i in column_idx]) + (
-                "|Source|" if docid_idx and docid_idx else "|")
+        "|" + "|".join([re.sub(r"(/.*|（[^（）]+）)", "", field_map.get(tbl["columns"][i]["name"], tbl["columns"][i]["name"])) for i in column_idx]) + ("|Source|" if docid_idx and docid_idx else "|")
     )
 
     line = "|" + "|".join(["------" for _ in range(len(column_idx))]) + ("|------|" if docid_idx and docid_idx else "")
@@ -701,6 +747,7 @@ Please write the SQL, only SQL, without any other explanations or text.
         "prompt": sys_prompt,
     }
 
+
 def clean_tts_text(text: str) -> str:
     if not text:
         return ""
@@ -710,15 +757,7 @@ def clean_tts_text(text: str) -> str:
     text = re.sub(r"[\x00-\x08\x0B-\x0C\x0E-\x1F\x7F]", "", text)
 
     emoji_pattern = re.compile(
-        "[\U0001F600-\U0001F64F"
-        "\U0001F300-\U0001F5FF"
-        "\U0001F680-\U0001F6FF"
-        "\U0001F1E0-\U0001F1FF"
-        "\U00002700-\U000027BF"
-        "\U0001F900-\U0001F9FF"
-        "\U0001FA70-\U0001FAFF"
-        "\U0001FAD0-\U0001FAFF]+",
-        flags=re.UNICODE
+        "[\U0001f600-\U0001f64f\U0001f300-\U0001f5ff\U0001f680-\U0001f6ff\U0001f1e0-\U0001f1ff\U00002700-\U000027bf\U0001f900-\U0001f9ff\U0001fa70-\U0001faff\U0001fad0-\U0001faff]+", flags=re.UNICODE
     )
     text = emoji_pattern.sub("", text)
 
@@ -729,6 +768,7 @@ def clean_tts_text(text: str) -> str:
         text = text[:MAX_LEN]
 
     return text
+
 
 def tts(tts_mdl, text):
     if not tts_mdl or not text:
@@ -744,6 +784,7 @@ def tts(tts_mdl, text):
         logging.error(f"TTS failed: {e}, text={text!r}")
         return None
     return binascii.hexlify(bin).decode("utf-8")
+
 
 async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_config={}):
     doc_ids = search_config.get("doc_ids", [])
@@ -783,7 +824,7 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
         doc_ids=doc_ids,
         aggs=True,
         rerank_mdl=rerank_mdl,
-        rank_feature=label_question(question, kbs)
+        rank_feature=label_question(question, kbs),
     )
 
     knowledges = kb_prompt(kbinfos, max_tokens)
@@ -805,10 +846,25 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
 
         only_images_request = isinstance(question, str) and ("只返回" in question and "图片" in question)
 
+        def has_image(ck) -> bool:
+            return bool(ck.get("image_id") or ck.get("img_id"))
+
+        def is_image_doc(ck) -> bool:
+            doc_type = ck.get("doc_type_kwd") or ck.get("doc_type") or ""
+            return str(doc_type).strip().lower() == "image"
+
         def pick_image_idxs(max_n: int = 3) -> list[int]:
             image_idxs: list[int] = []
             for i, ck in enumerate(kbinfos["chunks"]):
-                if ck.get("image_id") or ck.get("img_id"):
+                if is_image_doc(ck) and has_image(ck):
+                    image_idxs.append(i)
+                if len(image_idxs) >= max_n:
+                    break
+            if image_idxs:
+                return image_idxs
+
+            for i, ck in enumerate(kbinfos["chunks"]):
+                if has_image(ck):
                     image_idxs.append(i)
                 if len(image_idxs) >= max_n:
                     break
@@ -822,10 +878,22 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
                 except Exception:
                     continue
                 ck = kbinfos["chunks"][ii]
-                if ck.get("image_id") or ck.get("img_id"):
+                if is_image_doc(ck) and has_image(ck):
                     cited_image_idxs.append(ii)
                 if len(cited_image_idxs) >= 3:
                     break
+
+            if not cited_image_idxs:
+                for i in idx:
+                    try:
+                        ii = int(i)
+                    except Exception:
+                        continue
+                    ck = kbinfos["chunks"][ii]
+                    if has_image(ck):
+                        cited_image_idxs.append(ii)
+                    if len(cited_image_idxs) >= 3:
+                        break
 
             image_idxs = cited_image_idxs or pick_image_idxs()
             if image_idxs:

@@ -46,6 +46,12 @@ test.describe('聊天含图展示（UI e2e）', () => {
 
     const refImage = page.locator('img[src*="/v1/document/image/"]').first();
     await expect(refImage).toBeVisible({ timeout: 180_000 });
+    const { w, h } = await refImage.evaluate((el) => {
+      const img = el as HTMLImageElement;
+      return { w: img.naturalWidth, h: img.naturalHeight };
+    });
+    expect(w).toBeGreaterThan(h);
+    expect(w).toBeGreaterThan(200);
     if (keepOpen) {
       await page.waitForTimeout(24 * 60 * 60 * 1000);
     }

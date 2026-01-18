@@ -26,11 +26,7 @@ from functools import wraps
 from typing import Any
 
 import requests
-from quart import (
-    Response,
-    jsonify,
-    request
-)
+from quart import Response, jsonify, request
 
 from peewee import OperationalError
 
@@ -78,8 +74,10 @@ async def _coerce_request_data() -> dict:
 
     raise TypeError(f"Unsupported request payload type: {type(payload)!r}")
 
+
 async def get_request_json():
     return await _coerce_request_data()
+
 
 def serialize_for_json(obj):
     """
@@ -190,6 +188,7 @@ def not_allowed_parameters(*params):
             if inspect.iscoroutinefunction(func):
                 return await func(*args, **kwargs)
             return func(*args, **kwargs)
+
         return wrapper
 
     return decorator
@@ -381,6 +380,13 @@ def get_parser_config(chunk_method, parser_config):
         "tag": None,
         "resume": None,
         "manual": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
+        "outlined": {
+            "layout_recognize": "DeepDOC",
+            "chunk_token_num": 512,
+            "delimiter": "\n",
+            "raptor": {"use_raptor": False},
+            "graphrag": {"use_graphrag": False},
+        },
         "table": None,
         "paper": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
         "book": {"raptor": {"use_raptor": False}, "graphrag": {"use_graphrag": False}},
@@ -682,24 +688,15 @@ async def is_strong_enough(chat_model, embedding_model):
     async def _is_strong_enough():
         nonlocal chat_model, embedding_model
         if embedding_model:
-            await asyncio.wait_for(
-                asyncio.to_thread(embedding_model.encode, ["Are you strong enough!?"]),
-                timeout=10
-            )
+            await asyncio.wait_for(asyncio.to_thread(embedding_model.encode, ["Are you strong enough!?"]), timeout=10)
 
         if chat_model:
-            res = await asyncio.wait_for(
-                chat_model.async_chat("Nothing special.", [{"role": "user", "content": "Are you strong enough!?"}]),
-                timeout=30
-            )
+            res = await asyncio.wait_for(chat_model.async_chat("Nothing special.", [{"role": "user", "content": "Are you strong enough!?"}]), timeout=30)
             if "**ERROR**" in res:
                 raise Exception(res)
 
     # Pressure test for GraphRAG task
-    tasks = [
-        asyncio.create_task(_is_strong_enough())
-        for _ in range(count)
-    ]
+    tasks = [asyncio.create_task(_is_strong_enough()) for _ in range(count)]
     try:
         await asyncio.gather(*tasks, return_exceptions=False)
     except Exception as e:
