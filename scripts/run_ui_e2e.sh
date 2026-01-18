@@ -49,6 +49,7 @@ usage() {
 说明：
   - 默认：--e2e=all（全流程：后端+前端）
   - 默认：--headless=false（有头）
+  - 使用 --no-exit 会在前端用例结束后保持浏览器不退出，便于检查页面
   - 需要本地服务已启动：RAGFlow(9380)、MinerU(8886)、Xinference(9997)
 USAGE
 }
@@ -213,7 +214,8 @@ start_ui_dev_server() {
   local ui_log="$ROOT_DIR/logs/ui_dev_server.log"
 
   echo "[前端] 启动 dev server：$UI_BASE_URL"
-  (cd web && nohup npm run dev >"$ui_log" 2>&1 & echo $! > /tmp/ragflow_ui_dev.pid)
+  # 不使用 nohup：否则 stdin 会被重定向为 /dev/null，Tailwind 的 --watch 会因 stdin 结束而立刻退出，导致样式丢失（页面看起来“空白/错乱”）
+  (cd web && npm run dev >"$ui_log" 2>&1 & echo $! > /tmp/ragflow_ui_dev.pid)
   UI_DEV_PID="$(cat /tmp/ragflow_ui_dev.pid)"
   trap cleanup EXIT
 
@@ -420,8 +422,24 @@ frontend_e2e() {
   export E2E_USER_INFO="$USER_INFO"
   export E2E_DIALOG_ID="$DIALOG_ID"
   export E2E_QUESTION="$QUESTION"
+  if is_true "$NO_EXIT"; then
+    export E2E_KEEP_OPEN="true"
+  else
+    export E2E_KEEP_OPEN="false"
+  fi
 
-  (cd web && npm run e2e:ui)
+  local e2e_rc=0
+  if (cd web && npm run e2e:ui); then
+    e2e_rc=0
+  else
+    e2e_rc=$?
+  fi
+  if [[ $e2e_rc -ne 0 ]]; then
+    echo "[前端] UI e2e 失败，退出码=$e2e_rc" >&2
+    if ! is_true "$NO_EXIT"; then
+      exit "$e2e_rc"
+    fi
+  fi
 }
 
 case "$E2E_MODE" in
@@ -455,7 +473,8 @@ if is_true "$NO_EXIT"; then
     echo "- 登录账号：$EMAIL"
   fi
   echo "- 退出脚本：Ctrl+C"
+  set +e
   while true; do
-    sleep 3600
+    sleep 3600 || true
   done
 fi

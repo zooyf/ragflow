@@ -7,6 +7,12 @@ test.describe('聊天含图展示（UI e2e）', () => {
       process.env.E2E_QUESTION ||
       '一种封闭式核酸检测耗材及检测方法，只返回内容里的图片';
 
+    const keepOpenEnv = (process.env.E2E_KEEP_OPEN || '').toLowerCase().trim();
+    const keepOpen = ['1', 'true', 'yes', 'y', 'on'].includes(keepOpenEnv);
+    if (keepOpen) {
+      test.setTimeout(0);
+    }
+
     const authorization = process.env.E2E_AUTHORIZATION || '';
     const accessToken = process.env.E2E_TOKEN || '';
     const userInfo = process.env.E2E_USER_INFO || '';
@@ -40,5 +46,8 @@ test.describe('聊天含图展示（UI e2e）', () => {
 
     const refImage = page.locator('img[src*="/v1/document/image/"]').first();
     await expect(refImage).toBeVisible({ timeout: 180_000 });
+    if (keepOpen) {
+      await page.waitForTimeout(24 * 60 * 60 * 1000);
+    }
   });
 });
