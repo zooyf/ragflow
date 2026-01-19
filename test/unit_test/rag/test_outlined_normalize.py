@@ -71,6 +71,78 @@ def test_normalize_应删除无法解析且无图的伪表格块():
     assert chunks == []
 
 
+def test_normalize_目录表不应在表格后重复标题():
+    from rag.app import outlined
+
+    chunks = [
+        _mk_chunk(
+            doc_type="table",
+            content=(
+                "1、方法类\n<table><tr><td>类型</td><td>公开号</td><td>标题</td></tr>"
+                "<tr><td>方法类（1件）</td><td>CN1</td><td>一种混匀装置</td></tr>"
+                "</table>\n1、方法类"
+            ),
+            page=2,
+            top=80,
+        )
+    ]
+
+    outlined._normalize_outlined_chunks(chunks)
+
+    assert len(chunks) == 1
+    text = chunks[0]["content_with_weight"].strip()
+    assert text.startswith("1、方法类\n<table>")
+    assert text.endswith("</table>"), text
+    assert text.count("1、方法类") == 1, text
+
+
+def test_normalize_IMAGE占位图也应对齐到最近条目_但封面不对齐():
+    from rag.app import outlined
+
+    cover = _mk_chunk(doc_type="image", content="IMAGE", page=1, top=100)
+    entry = _mk_chunk(
+        doc_type=None,
+        content="8、一种混匀装置\n申请日：2024-04-03\n摘要 (中文)：xxx\n摘要附图：",
+        page=10,
+        top=100,
+    )
+    img = _mk_chunk(doc_type="image", content="IMAGE", page=10, top=300, left=100)
+    chunks = [cover, entry, img]
+
+    outlined._normalize_outlined_chunks(chunks)
+
+    assert chunks[0].get("doc_type_kwd") == "image"
+    assert chunks[0]["content_with_weight"] == "IMAGE"
+    assert chunks[2].get("doc_type_kwd") == "image"
+    assert chunks[2]["content_with_weight"] == entry["content_with_weight"]
+
+
+def test_normalize_条目缺少公开号时可从目录表补齐():
+    from rag.app import outlined
+
+    catalog = _mk_chunk(
+        doc_type="table",
+        content=(
+            "3、仪器耗材类\n<table><tr><td>类型</td><td>公开号</td><td>标题</td></tr>"
+            "<tr><td>仪器耗材类（1件）</td><td>CN222816741U</td><td>一种混匀装置</td></tr>"
+            "</table>"
+        ),
+        page=8,
+        top=80,
+    )
+    entry = _mk_chunk(
+        doc_type=None,
+        content="8、一种混匀装置\n申请日：2024-04-03\n摘要 (中文)：xxx",
+        page=9,
+        top=100,
+    )
+    chunks = [catalog, entry]
+
+    outlined._normalize_outlined_chunks(chunks)
+
+    assert "CN222816741U" in chunks[1]["content_with_weight"]
+
+
 def test_normalize_图片块文本应与所属条目一致且不重复():
     from rag.app import outlined
 

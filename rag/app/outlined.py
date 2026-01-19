@@ -44,6 +44,7 @@ class _Section:
     clean_text: str
     page: int | None
     left: float | None
+    right: float | None
     top: float | None
     bottom: float | None
     idx: int
@@ -53,12 +54,12 @@ def _strip_line_tags(text: str) -> str:
     return _LINE_TAG_STRIPPER.sub("", text or "")
 
 
-def _extract_line_tag(text: str) -> tuple[int | None, float | None, float | None, float | None]:
+def _extract_line_tag(text: str) -> tuple[int | None, float | None, float | None, float | None, float | None]:
     if not text:
-        return None, None, None, None
+        return None, None, None, None, None
     match = _LINE_TAG_PATTERN.search(text)
     if not match:
-        return None, None, None, None
+        return None, None, None, None, None
 
     pn_raw = (match.group("pn") or "").split("-")
     try:
@@ -70,6 +71,10 @@ def _extract_line_tag(text: str) -> tuple[int | None, float | None, float | None
     except Exception:
         left = None
     try:
+        right = float(match.group("x1"))
+    except Exception:
+        right = None
+    try:
         top = float(match.group("top"))
     except Exception:
         top = None
@@ -77,7 +82,7 @@ def _extract_line_tag(text: str) -> tuple[int | None, float | None, float | None
         bottom = float(match.group("bottom"))
     except Exception:
         bottom = None
-    return page, left, top, bottom
+    return page, left, right, top, bottom
 
 
 def _split_section(sec) -> tuple[str, str]:
@@ -282,7 +287,16 @@ def _normalize_outlined_chunks(chunks: list[dict], *, eng: bool = False) -> list
         if "<table" not in text:
             return text
         pos = text.find("<table")
-        table_html = text[pos:].strip()
+        table_raw = text[pos:].strip()
+        # 目录表场景：MinerU 有时会把分类标题重复拼到 </table> 后，导致“标题前后都出现一次”。
+        # 对包含“类型/公开号/标题”表头的目录表，截断到首个 </table>，避免尾部冗余。
+        table_html = table_raw
+        head = table_raw[:600]
+        is_catalog = ("类型" in head and "公开号" in head and "标题" in head)
+        if is_catalog:
+            end = table_raw.lower().find("</table>")
+            if end >= 0:
+                table_html = table_raw[: end + len("</table>")].strip()
 
         if heading:
             return f"{heading}\n{table_html}".strip()
@@ -340,6 +354,93 @@ def _normalize_outlined_chunks(chunks: list[dict], *, eng: bool = False) -> list
     chunks[:] = normalized
     chunks.sort(key=_pos_key)
 
+    def _norm_title(text: str) -> str:
+        t = (text or "").strip()
+        if not t:
+            return ""
+        t = re.sub(r"\s+", "", t)
+        t = t.replace("…", "").replace("...", "")
+        return t
+
+    def _extract_catalog_title_pubno_map() -> dict[str, str]:
+        row_re = re.compile(r"<tr[^>]*>(.*?)</tr>", re.IGNORECASE | re.DOTALL)
+        cell_re = re.compile(r"<td[^>]*>(.*?)</td>", re.IGNORECASE | re.DOTALL)
+        mapping: dict[str, str] = {}
+        for ck in chunks:
+            if not _is_table_chunk(ck):
+                continue
+            text = _get_text(ck)
+            if not isinstance(text, str) or "<table" not in text:
+                continue
+            head = text[:800]
+            if not ("类型" in head and "公开号" in head and "标题" in head):
+                continue
+            for row in row_re.findall(text):
+                cells = cell_re.findall(row)
+                if not cells:
+                    continue
+                cell_texts = [re.sub(r"<[^>]+>", "", c).replace("&nbsp;", " ").strip() for c in cells]
+                pubno = None
+                for c in cell_texts:
+                    m = _PUBNO_PATTERN.search(c)
+                    if m:
+                        pubno = m.group(0)
+                        break
+                if not pubno:
+                    continue
+                title = (cell_texts[-1] or "").strip()
+                if not title or "标题" in title:
+                    continue
+                key = _norm_title(title)
+                if key and key not in mapping:
+                    mapping[key] = pubno
+        return mapping
+
+    catalog_title_pubno = _extract_catalog_title_pubno_map()
+
+    def _best_pubno_for_title(title: str) -> str | None:
+        key = _norm_title(title)
+        if not key or not catalog_title_pubno:
+            return None
+        if key in catalog_title_pubno:
+            return catalog_title_pubno[key]
+        # 兜底：允许“标题互为包含”，但只接受唯一命中，避免误配
+        candidates = []
+        for k, pub in catalog_title_pubno.items():
+            if k in key or key in k:
+                candidates.append(pub)
+        candidates = list(dict.fromkeys(candidates))
+        if len(candidates) == 1:
+            return candidates[0]
+        return None
+
+    if catalog_title_pubno:
+        for ck in chunks:
+            if not _is_text_chunk(ck):
+                continue
+            text = _get_text(ck)
+            if not isinstance(text, str) or not text.strip():
+                continue
+            # 条目文本缺少“链接到 incoPat/公开号”时，从目录表补齐（避免后续图片对齐/检索偏移）
+            if _PUBNO_PATTERN.search(text):
+                continue
+            if "申请日" not in text or "摘要" not in text:
+                continue
+            if "链接到 incoPat" in text or "incoPat" in text or "incopat" in text:
+                continue
+
+            lines = text.splitlines()
+            title_idx = next((i for i, l in enumerate(lines) if l.strip()), None)
+            if title_idx is None:
+                continue
+            title_line = lines[title_idx].strip()
+            title = re.sub(r"^\s*\d{1,3}[、.．]\s*", "", title_line).strip()
+            pubno = _best_pubno_for_title(title)
+            if not pubno:
+                continue
+            lines.insert(title_idx + 1, f"链接到 incoPat：到 incoPat 中查看 {pubno}")
+            _set_text(ck, "\n".join(lines))
+
     def _is_entry_text_chunk(ck: dict) -> bool:
         if not _is_text_chunk(ck):
             return False
@@ -348,26 +449,29 @@ def _normalize_outlined_chunks(chunks: list[dict], *, eng: bool = False) -> list
             return False
         if "申请日" not in text or "摘要" not in text:
             return False
-        if "incoPat" not in text and "incopat" not in text:
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        if not lines:
             return False
-        return bool(_PUBNO_PATTERN.search(text))
+        return _is_title_line(lines[0])
 
     entry_list = sorted([( _pos_key(ck), ck) for ck in chunks if _is_entry_text_chunk(ck)], key=lambda x: x[0])
     entry_pos = [p for p, _ in entry_list]
+    min_entry_page = min((p[0] for p, _ in entry_list), default=10**9)
 
     for ck in chunks:
         if not _is_image_chunk(ck):
             continue
 
-        cur_text = _get_text(ck)
-        if isinstance(cur_text, str):
-            # 仅对“条目相关图片”做对齐，避免封面/装饰图被强行绑定到条目。
-            if not (_PUBNO_PATTERN.search(cur_text) or ("摘要附图" in cur_text) or ("incoPat" in cur_text) or ("incopat" in cur_text)):
-                continue
-
         if not entry_list:
             continue
-        idx = bisect_right(entry_pos, _pos_key(ck)) - 1
+        pos = _pos_key(ck)
+        if pos[0] < min_entry_page:
+            # 封面/前言页图片：不要强行绑定到条目
+            continue
+
+        idx = bisect_right(entry_pos, pos) - 1
+        if idx < 0:
+            continue
         entry = entry_list[idx][1] if idx >= 0 else entry_list[0][1]
         entry_text = _get_text(entry)
         if not entry_text:
@@ -458,7 +562,7 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
         pos = pos.strip() if isinstance(pos, str) else ""
 
         full = (txt + "\n" + pos) if pos else txt
-        page, left, top, bottom = _extract_line_tag(full)
+        page, left, right, top, bottom = _extract_line_tag(full)
         clean_txt = _strip_line_tags(txt).strip()
 
         section_items.append(
@@ -468,6 +572,7 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
                 clean_text=clean_txt,
                 page=page,
                 left=left,
+                right=right,
                 top=top,
                 bottom=bottom,
                 idx=idx,
@@ -524,15 +629,86 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
             processed_groups.extend(_split_preface_by_gaps(grp))
 
     chunk_texts: list[str] = []
-    for grp in processed_groups:
-        parts: list[str] = []
+    page_images = getattr(pdf_parser, "page_images", None) if pdf_parser else None
+
+    def _page_height(page: int) -> float | None:
+        if not page_images or not isinstance(page_images, list):
+            return None
+        if not (1 <= page <= len(page_images)):
+            return None
+        try:
+            return float(page_images[page - 1].size[1])
+        except Exception:
+            return None
+
+    def _format_tag(page: int, left: float, right: float, top: float, bottom: float) -> str:
+        return f"@@{page}\t{left:.1f}\t{right:.1f}\t{top:.1f}\t{bottom:.1f}##"
+
+    for idx, grp in enumerate(processed_groups):
+        if not grp:
+            continue
+        parts = ["\n" + it.text for it in grp if isinstance(it.text, str) and it.text.strip()]
+        if not parts:
+            continue
+
+        content = "".join(parts)
+
+        # 坐标范围修正：MinerU 有时会给“长段落”只返回首行 bbox，导致 positions 仅覆盖首尾行。
+        # 这里按“分组边界（下一个标题/下一个块的 top）”扩展每个 chunk 的 bbox，保证预览/高亮覆盖整段内容。
+        group_tags: list[str] = []
+        per_page: dict[int, dict[str, list[float]]] = {}
         for it in grp:
-            piece = "\n" + it.text
-            if it.pos and it.pos not in piece:
-                piece += it.pos
-            parts.append(piece)
-        if parts:
-            chunk_texts.append("".join(parts))
+            if it.page is None:
+                continue
+            buf = per_page.setdefault(it.page, {"left": [], "right": [], "top": [], "bottom": []})
+            if it.left is not None:
+                buf["left"].append(float(it.left))
+            if it.right is not None:
+                buf["right"].append(float(it.right))
+            if it.top is not None:
+                buf["top"].append(float(it.top))
+            if it.bottom is not None:
+                buf["bottom"].append(float(it.bottom))
+
+        if per_page:
+            pages = sorted(per_page.keys())
+            next_first = processed_groups[idx + 1][0] if idx + 1 < len(processed_groups) and processed_groups[idx + 1] else None
+            next_page = next_first.page if next_first else None
+            next_top = next_first.top if next_first else None
+
+            for p in pages:
+                info = per_page[p]
+                if not info["top"]:
+                    continue
+                top = min(info["top"])
+                left = min(info["left"]) if info["left"] else 0.0
+                right = max(info["right"]) if info["right"] else left + 300.0
+                bottom = max(info["bottom"]) if info["bottom"] else (top + 2.0)
+
+                ph = _page_height(p)
+                if p != pages[-1]:
+                    if ph is not None:
+                        bottom = ph
+                else:
+                    if next_page == p and next_top is not None:
+                        bottom = float(next_top) - 2.0
+                        if ph is not None:
+                            bottom = min(bottom, ph)
+                        bottom = max(bottom, top + 2.0)
+                    elif ph is not None:
+                        bottom = ph
+
+                if ph is not None:
+                    bottom = min(bottom, ph)
+                if bottom <= top:
+                    bottom = top + 2.0
+                group_tags.append(_format_tag(p, left, right, top, bottom))
+
+        if not group_tags:
+            # 兜底：没有足够位置信息时，仍使用原始的逐行 tag
+            group_tags = [it.pos for it in grp if it.pos]
+
+        chunk_texts.append(content + "".join(group_tags))
 
     if chunk_texts:
         res.extend(tokenize_chunks(chunk_texts, doc, is_english, pdf_parser))

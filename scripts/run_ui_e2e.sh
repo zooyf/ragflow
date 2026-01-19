@@ -468,6 +468,9 @@ for ck in catalog_tables:
     if not CATALOG_TABLE_PREFIX.search(content):
         sample = content[:180].replace("\n", "\\n")
         raise AssertionError(f"目录表缺少分类标题或顺序错误（期望：标题在 <table> 前）：{sample!r}")
+    if not content.strip().endswith("</table>"):
+        sample = content[-180:].replace("\n", "\\n")
+        raise AssertionError(f"目录表在 </table> 后仍有多余文本（应截断到 </table>）：{sample!r}")
     for bad in ("链接到 incoPat", "申请日", "摘要 (中文)", "摘要（中文）"):
         if bad in content:
             raise AssertionError(f"目录表被条目正文污染：命中 {bad!r}")
@@ -491,10 +494,40 @@ entry_pos = [p for p, _ in entry_list]
 if not entry_list:
     raise AssertionError("未找到条目文本 chunk（用于对齐图片 chunk）")
 
+for _, ck in entry_list:
+    content = ck.get("content_with_weight") or ""
+    if not isinstance(content, str) or len(content) <= 300:
+        continue
+    poss = ck.get("positions") or []
+    if not poss:
+        raise AssertionError("条目文本 chunk 缺少 positions（无法生成正确坐标范围）")
+    heights = []
+    by_page = {}
+    for p in poss:
+        if not isinstance(p, (list, tuple)) or len(p) < 5:
+            continue
+        pn = p[0]
+        try:
+            top = float(p[3])
+            bottom = float(p[4])
+        except Exception:
+            continue
+        by_page.setdefault(pn, []).append((top, bottom))
+    for pn, spans in by_page.items():
+        tops = [t for t, _ in spans]
+        bottoms = [b for _, b in spans]
+        if tops and bottoms:
+            heights.append(max(bottoms) - min(tops))
+    if heights and max(heights) < 120:
+        sample = content[:160].replace("\n", "\\n")
+        raise AssertionError(f"条目文本 chunk 坐标范围过小（疑似只覆盖首尾行）：h={max(heights):.1f} sample={sample!r}")
+
 for img_ck in sorted([ck for ck in chunks if is_image_chunk(ck)], key=pos_key):
     content = img_ck.get("content_with_weight") or ""
     if not isinstance(content, str):
         continue
+    if pos_key(img_ck)[0] >= 2 and content.strip() == "IMAGE":
+        raise AssertionError("发现图片 chunk 仍为 IMAGE 占位符（应对齐到所属条目文本）")
     if content.count("链接到 incoPat") > 1:
         raise AssertionError("图片 chunk 文本出现重复（链接到 incoPat 多次出现）")
 
