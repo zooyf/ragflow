@@ -197,11 +197,14 @@ PY
 }
 
 maybe_isolate_ports_for_headless() {
-  if ! is_true "$HEADLESS"; then
+  # 端口隔离触发条件：
+  # - headless 模式：避免与正在运行的服务冲突（CI/多 worktree 并行）
+  # - --no-exit：通常用于本地手动打开页面观察，此时也避免复用已有服务导致“跑的是另一个 worktree 的后端/前端”
+  if ! is_true "$HEADLESS" && ! is_true "$NO_EXIT"; then
     return 0
   fi
 
-  # headless 模式默认使用独立端口，避免复用/冲突正在运行的服务（尤其是多 worktree 并行开发）。
+  # 默认使用独立端口，避免复用/冲突正在运行的服务（尤其是多 worktree 并行开发）。
   if ! is_true "$USER_SET_UI_BASE_URL"; then
     # web/.env 内固定 PORT=8000，且 Umi 会在端口冲突时自动递增找到可用端口；
     # 这里不强行改 UI_BASE_URL，启动后再从日志解析真实端口并回写 UI_BASE_URL。
@@ -1095,7 +1098,12 @@ if is_true "$NO_EXIT"; then
   echo
   echo "已开启不自动退出："
   if [[ -n "$DIALOG_ID" ]]; then
-    echo "- 可手动打开：$UI_BASE_URL/next-chat/$DIALOG_ID"
+    if curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
+      echo "- 可手动打开：$UI_BASE_URL/next-chat/$DIALOG_ID"
+    else
+      echo "- 当前未检测到前端可访问（UI_BASE_URL=$UI_BASE_URL）"
+      echo "  如需手动查看：请启动前端并代理到 API_BASE_URL=$API_BASE_URL，然后打开 /next-chat/$DIALOG_ID"
+    fi
     echo "- 登录账号：$EMAIL"
   fi
   echo "- 退出脚本：Ctrl+C"
