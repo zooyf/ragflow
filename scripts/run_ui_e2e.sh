@@ -1098,10 +1098,10 @@ if is_true "$NO_EXIT"; then
   echo
   echo "已开启不自动退出："
   if [[ -n "$DIALOG_ID" ]]; then
-    if curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
+    if [[ -n "${UI_DEV_PID:-}" ]] && curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
       echo "- 可手动打开：$UI_BASE_URL/next-chat/$DIALOG_ID"
     else
-      echo "- 当前未检测到前端可访问（UI_BASE_URL=$UI_BASE_URL）"
+      echo "- 前端未由脚本自动启动（或不可访问），当前 UI_BASE_URL=$UI_BASE_URL"
       echo "  如需手动查看：请启动前端并代理到 API_BASE_URL=$API_BASE_URL，然后打开 /next-chat/$DIALOG_ID"
     fi
     echo "- 登录账号：$EMAIL"
