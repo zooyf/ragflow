@@ -62,6 +62,19 @@ async def list_chunk():
         if "available_int" in req:
             query["available_int"] = int(req["available_int"])
         sres = settings.retriever.search(query, search.index_name(tenant_id), kb_ids, highlight=["content_ltks"])
+        # ES 在“search idle”场景下可能不会自动 refresh，导致文档解析完成后短时间内 chunk/list 为空。
+        # 若已生成 chunk_num 但检索不到，尝试 refresh 后再查一次（只对空关键词列表场景生效，避免影响常规检索性能）。
+        if (
+            not question
+            and not sres.total
+            and int(getattr(doc, "chunk_num", 0) or 0) > 0
+            and settings.DOC_ENGINE.lower() == "elasticsearch"
+        ):
+            try:
+                settings.docStoreConn.es.indices.refresh(index=search.index_name(tenant_id))
+                sres = settings.retriever.search(query, search.index_name(tenant_id), kb_ids, highlight=["content_ltks"])
+            except Exception:
+                pass
         res = {"total": sres.total, "chunks": [], "doc": doc.to_dict()}
         for id in sres.ids:
             d = {

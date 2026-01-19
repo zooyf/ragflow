@@ -127,9 +127,10 @@ STORAGE_IMPL = None
 
 
 def get_svr_queue_name(priority: int) -> str:
+    queue_base = os.environ.get("RAGFLOW_SVR_QUEUE_NAME") or SVR_QUEUE_NAME
     if priority == 0:
-        return SVR_QUEUE_NAME
-    return f"{SVR_QUEUE_NAME}_{priority}"
+        return queue_base
+    return f"{queue_base}_{priority}"
 
 
 def get_svr_queue_names():
@@ -230,6 +231,12 @@ def init_settings():
     global HOST_IP, HOST_PORT
     HOST_IP = get_base_config(RAG_FLOW_SERVICE_NAME, {}).get("host", "127.0.0.1")
     HOST_PORT = get_base_config(RAG_FLOW_SERVICE_NAME, {}).get("http_port")
+    port_override = os.environ.get("RAGFLOW_HTTP_PORT") or os.environ.get("RAGFLOW_HOST_PORT")
+    if port_override:
+        try:
+            HOST_PORT = int(port_override)
+        except Exception:
+            logging.warning(f"Invalid RAGFLOW_HTTP_PORT/RAGFLOW_HOST_PORT={port_override!r}, ignore override.")
 
     global SECRET_KEY
     SECRET_KEY = _get_or_create_secret_key()

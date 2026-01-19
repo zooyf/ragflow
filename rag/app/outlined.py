@@ -168,6 +168,45 @@ def _is_title_line(text: str) -> bool:
     return False
 
 
+def _maybe_expand_horizontal_bbox(
+    *,
+    left: float,
+    right: float,
+    page: int,
+    clean_len: int,
+    line_count: int = 1,
+    page_width: float | None,
+    page_ref_lr: dict[int, tuple[float, float]],
+) -> tuple[float, float]:
+    if clean_len < 200 and line_count <= 1:
+        return left, right
+    target_left = left
+    target_right = right
+
+    ref = page_ref_lr.get(page)
+    if ref:
+        ref_left, ref_right = ref
+        if page_width is not None:
+            ref_left = max(0.0, min(float(ref_left), page_width))
+            ref_right = max(0.0, min(float(ref_right), page_width))
+        target_left = min(target_left, float(ref_left))
+        target_right = max(target_right, float(ref_right))
+
+    if page_width is not None:
+        target_left = min(target_left, 0.08 * page_width)
+        target_right = max(target_right, 0.92 * page_width)
+
+    target_width = target_right - target_left
+    width = right - left
+    if target_width > 0 and width > 0:
+        # 短文本（尤其是标题行）通常不需要扩展；但如果该 chunk 在同页包含多行，
+        # 且 bbox 明显偏窄（看起来像“按标题宽度算整段宽度”），则仍需兜底扩展。
+        ratio_threshold = 0.70 if clean_len >= 200 else 0.45
+        if width < ratio_threshold * target_width:
+            return min(left, target_left), max(right, target_right)
+    return left, right
+
+
 def _normalize_outlined_chunks(chunks: list[dict], *, eng: bool = False) -> list[dict]:
     """
     Outlined 分片后处理：
@@ -458,6 +497,27 @@ def _normalize_outlined_chunks(chunks: list[dict], *, eng: bool = False) -> list
     entry_pos = [p for p, _ in entry_list]
     min_entry_page = min((p[0] for p, _ in entry_list), default=10**9)
 
+    def _span_by_page(ck: dict) -> dict[int, tuple[float, float]]:
+        poss = ck.get("position_int") or []
+        spans: dict[int, list[float]] = {}
+        for p in poss:
+            if not isinstance(p, (list, tuple)) or len(p) < 5:
+                continue
+            try:
+                pn = int(p[0])
+                top = float(p[3])
+                bottom = float(p[4])
+            except Exception:
+                continue
+            if pn not in spans:
+                spans[pn] = [top, bottom]
+            else:
+                spans[pn][0] = min(spans[pn][0], top)
+                spans[pn][1] = max(spans[pn][1], bottom)
+        return {pn: (v[0], v[1]) for pn, v in spans.items()}
+
+    entry_spans = [_span_by_page(ck) for _, ck in entry_list]
+
     for ck in chunks:
         if not _is_image_chunk(ck):
             continue
@@ -469,10 +529,55 @@ def _normalize_outlined_chunks(chunks: list[dict], *, eng: bool = False) -> list
             # 封面/前言页图片：不要强行绑定到条目
             continue
 
-        idx = bisect_right(entry_pos, pos) - 1
-        if idx < 0:
+        ins = bisect_right(entry_pos, pos)
+        prev_idx = ins - 1 if ins - 1 >= 0 else None
+        next_idx = ins if ins < len(entry_list) else None
+
+        img_pn = None
+        img_top = None
+        img_bottom = None
+        poss = ck.get("position_int") or []
+        if poss and isinstance(poss, (list, tuple)):
+            first = poss[0]
+            if isinstance(first, (list, tuple)) and len(first) >= 5:
+                try:
+                    img_pn = int(first[0])
+                    img_top = float(first[3])
+                    img_bottom = float(first[4])
+                except Exception:
+                    img_pn = None
+                    img_top = None
+                    img_bottom = None
+
+        def _overlaps(span: tuple[float, float]) -> bool:
+            if img_top is None or img_bottom is None:
+                return False
+            return not (img_bottom < span[0] or img_top > span[1])
+
+        def _score(p: tuple[int, float, float]) -> float:
+            # 优先匹配同页条目，其次再按垂直距离（top）就近。
+            dp = abs(int(p[0]) - int(pos[0]))
+            dt = abs(float(p[1]) - float(pos[1]))
+            return float(dp) * 1_000_000.0 + float(dt)
+
+        candidates = []
+        if prev_idx is not None:
+            candidates.append(prev_idx)
+        if next_idx is not None:
+            candidates.append(next_idx)
+        if not candidates:
             continue
-        entry = entry_list[idx][1] if idx >= 0 else entry_list[0][1]
+
+        best_idx = None
+        # 若图片 bbox 落在某条目文本 bbox 的纵向范围内，优先绑定到该条目（比“就近”更稳，避免摘要附图被错绑到下一条目）。
+        if img_pn is not None:
+            if prev_idx is not None and (img_pn in entry_spans[prev_idx]) and _overlaps(entry_spans[prev_idx][img_pn]):
+                best_idx = prev_idx
+            elif next_idx is not None and (img_pn in entry_spans[next_idx]) and _overlaps(entry_spans[next_idx][img_pn]):
+                best_idx = next_idx
+        if best_idx is None:
+            best_idx = min(candidates, key=lambda i: _score(entry_pos[i]))
+        entry = entry_list[best_idx][1]
         entry_text = _get_text(entry)
         if not entry_text:
             continue
@@ -631,6 +736,16 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
     chunk_texts: list[str] = []
     page_images = getattr(pdf_parser, "page_images", None) if pdf_parser else None
 
+    def _page_width(page: int) -> float | None:
+        if not page_images or not isinstance(page_images, list):
+            return None
+        if not (1 <= page <= len(page_images)):
+            return None
+        try:
+            return float(page_images[page - 1].size[0])
+        except Exception:
+            return None
+
     def _page_height(page: int) -> float | None:
         if not page_images or not isinstance(page_images, list):
             return None
@@ -644,6 +759,37 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
     def _format_tag(page: int, left: float, right: float, top: float, bottom: float) -> str:
         return f"@@{page}\t{left:.1f}\t{right:.1f}\t{top:.1f}\t{bottom:.1f}##"
 
+    def _percentile(values: list[float], q: float) -> float | None:
+        if not values:
+            return None
+        if q <= 0:
+            return min(values)
+        if q >= 1:
+            return max(values)
+        arr = sorted(values)
+        idx = int(round((len(arr) - 1) * q))
+        idx = max(0, min(idx, len(arr) - 1))
+        return float(arr[idx])
+
+    page_ref_lr: dict[int, tuple[float, float]] = {}
+    if section_items:
+        page_lefts: dict[int, list[float]] = {}
+        page_rights: dict[int, list[float]] = {}
+        for it in section_items:
+            if it.page is None or it.left is None or it.right is None:
+                continue
+            page_lefts.setdefault(it.page, []).append(float(it.left))
+            page_rights.setdefault(it.page, []).append(float(it.right))
+        for p in set(page_lefts.keys()) | set(page_rights.keys()):
+            left_ref = _percentile(page_lefts.get(p, []), 0.10)
+            rights = page_rights.get(p, [])
+            right_ref = max(rights) if rights else None
+            if left_ref is None or right_ref is None:
+                continue
+            if right_ref <= left_ref:
+                continue
+            page_ref_lr[p] = (left_ref, right_ref)
+
     for idx, grp in enumerate(processed_groups):
         if not grp:
             continue
@@ -652,14 +798,17 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
             continue
 
         content = "".join(parts)
+        clean_len = len(_strip_line_tags(content).strip())
 
         # 坐标范围修正：MinerU 有时会给“长段落”只返回首行 bbox，导致 positions 仅覆盖首尾行。
         # 这里按“分组边界（下一个标题/下一个块的 top）”扩展每个 chunk 的 bbox，保证预览/高亮覆盖整段内容。
         group_tags: list[str] = []
         per_page: dict[int, dict[str, list[float]]] = {}
+        per_page_count: dict[int, int] = {}
         for it in grp:
             if it.page is None:
                 continue
+            per_page_count[it.page] = per_page_count.get(it.page, 0) + 1
             buf = per_page.setdefault(it.page, {"left": [], "right": [], "top": [], "bottom": []})
             if it.left is not None:
                 buf["left"].append(float(it.left))
@@ -680,6 +829,7 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
                 info = per_page[p]
                 if not info["top"]:
                     continue
+                pw = _page_width(p)
                 ph = _page_height(p)
                 top = min(info["top"])
                 # chunk 跨页时，中间/末页通常从页顶继续排版，但 MinerU 可能只给出部分 bbox（如首尾行）。
@@ -689,6 +839,24 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
                 left = min(info["left"]) if info["left"] else 0.0
                 right = max(info["right"]) if info["right"] else left + 300.0
                 bottom = max(info["bottom"]) if info["bottom"] else (top + 2.0)
+
+                # 横向范围修正：少数情况下 MinerU 会给出“接近标题宽度”的 bbox（right 偏小），导致高亮看起来只覆盖标题列宽。
+                # 优先参考同页其它文本块的最大宽度；若参考仍偏窄，则退化为按页宽做扩展（避免仅覆盖标题行）。
+                left, right = _maybe_expand_horizontal_bbox(
+                    left=left,
+                    right=right,
+                    page=p,
+                    clean_len=clean_len,
+                    line_count=per_page_count.get(p, 1),
+                    page_width=pw,
+                    page_ref_lr=page_ref_lr,
+                )
+
+                if pw is not None:
+                    left = max(0.0, min(left, pw))
+                    right = max(0.0, min(right, pw))
+                    if right <= left:
+                        right = min(pw, left + 2.0)
                 if p != pages[-1]:
                     if ph is not None:
                         bottom = ph

@@ -9,6 +9,10 @@ E2E_MODE="all" # all|backend|frontend
 NO_EXIT="false"
 UI_BASE_URL="http://127.0.0.1:8000"
 API_BASE_URL="http://127.0.0.1:9380"
+USER_SET_UI_BASE_URL="false"
+USER_SET_API_BASE_URL="false"
+AUTO_START_UI="false"
+AUTO_START_BACKEND="false"
 
 EMAIL="mineru_test_20260118@example.com"
 PASSWORD="Test@123456"
@@ -25,6 +29,8 @@ AUTH=""
 ACCESS_TOKEN=""
 USER_INFO=""
 UI_DEV_PID=""
+RAGFLOW_SERVER_PID=""
+TASK_EXECUTOR_PID=""
 
 usage() {
   cat <<'USAGE'
@@ -80,9 +86,11 @@ for arg in "$@"; do
       ;;
     --ui-base-url=*)
       UI_BASE_URL="${arg#*=}"
+      USER_SET_UI_BASE_URL="true"
       ;;
     --api-base-url=*)
       API_BASE_URL="${arg#*=}"
+      USER_SET_API_BASE_URL="true"
       ;;
     --email=*)
       EMAIL="${arg#*=}"
@@ -143,12 +151,102 @@ fi
 
 cleanup() {
   if [[ -n "${UI_DEV_PID:-}" ]] && kill -0 "$UI_DEV_PID" >/dev/null 2>&1; then
-    echo "停止前端 dev server（pid=$UI_DEV_PID）"
+    echo "停止前端 dev server（pid=${UI_DEV_PID}）"
     kill "$UI_DEV_PID" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${RAGFLOW_SERVER_PID:-}" ]] && kill -0 "$RAGFLOW_SERVER_PID" >/dev/null 2>&1; then
+    echo "停止后端 ragflow_server（pid=${RAGFLOW_SERVER_PID}）"
+    kill "$RAGFLOW_SERVER_PID" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${TASK_EXECUTOR_PID:-}" ]] && kill -0 "$TASK_EXECUTOR_PID" >/dev/null 2>&1; then
+    echo "停止后端 task_executor（pid=${TASK_EXECUTOR_PID}）"
+    kill "$TASK_EXECUTOR_PID" >/dev/null 2>&1 || true
   fi
 }
 
+url_port() {
+  local url="$1"
+  if [[ "$url" =~ :([0-9]{2,5})(/|$) ]]; then
+    echo "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  return 1
+}
+
+pick_free_port() {
+  uv run python - <<'PY'
+import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])
+s.close()
+PY
+}
+
+maybe_isolate_ports_for_headless() {
+  if ! is_true "$HEADLESS"; then
+    return 0
+  fi
+
+  # headless 模式默认使用独立端口，避免复用/冲突正在运行的服务（尤其是多 worktree 并行开发）。
+  if ! is_true "$USER_SET_UI_BASE_URL"; then
+    # web/.env 内固定 PORT=8000，且 Umi 会在端口冲突时自动递增找到可用端口；
+    # 这里不强行改 UI_BASE_URL，启动后再从日志解析真实端口并回写 UI_BASE_URL。
+    AUTO_START_UI="true"
+  fi
+
+  # frontend-only 模式需要复用外部 dialog_id，所以不自动起一套新后端
+  if [[ "$E2E_MODE" != "frontend" ]] && ! is_true "$USER_SET_API_BASE_URL"; then
+    local api_port
+    api_port="$(pick_free_port)"
+    API_BASE_URL="http://127.0.0.1:${api_port}"
+    AUTO_START_BACKEND="true"
+  fi
+}
+
+start_backend_service() {
+  if ! is_true "$AUTO_START_BACKEND"; then
+    return 0
+  fi
+
+  local api_port
+  api_port="$(url_port "$API_BASE_URL" || true)"
+  if [[ -z "$api_port" ]]; then
+    echo "[后端] 无法从 API_BASE_URL 解析端口：$API_BASE_URL" >&2
+    exit 2
+  fi
+
+  mkdir -p "$ROOT_DIR/logs"
+  local server_log="$ROOT_DIR/logs/ragflow_server_${api_port}.log"
+  local task_log="$ROOT_DIR/logs/task_executor_${api_port}.log"
+  local queue_name="rag_flow_svr_queue_e2e_${api_port}"
+
+  echo "[后端] 启动 ragflow_server + task_executor（port=${api_port}，queue=${queue_name}）"
+  export PYTHONPATH="$ROOT_DIR"
+
+  (RAGFLOW_HTTP_PORT="$api_port" RAGFLOW_SVR_QUEUE_NAME="$queue_name" uv run python rag/svr/task_executor.py 0 >"$task_log" 2>&1 & echo $! > /tmp/ragflow_task_executor.pid)
+  TASK_EXECUTOR_PID="$(cat /tmp/ragflow_task_executor.pid)"
+
+  (RAGFLOW_HTTP_PORT="$api_port" RAGFLOW_SVR_QUEUE_NAME="$queue_name" uv run python api/ragflow_server.py >"$server_log" 2>&1 & echo $! > /tmp/ragflow_server.pid)
+  RAGFLOW_SERVER_PID="$(cat /tmp/ragflow_server.pid)"
+
+  trap cleanup EXIT
+
+  for _ in $(seq 1 180); do
+    if curl -s --max-time 2 "$API_BASE_URL" >/dev/null 2>&1; then
+      echo "[后端] ragflow_server 已就绪：${API_BASE_URL}（pid=${RAGFLOW_SERVER_PID}，日志：${server_log}）"
+      return 0
+    fi
+    sleep 1
+  done
+
+  echo "[后端] ragflow_server 启动超时（日志：$server_log）" >&2
+  tail -n 80 "$server_log" >&2 || true
+  exit 1
+}
+
 api_login() {
+  start_backend_service
   export PYTHONPATH="$ROOT_DIR"
 
   ENC_PASS="$(PYTHONPATH="$ROOT_DIR" uv run python -m api.utils.crypt "$PASSWORD" | head -n1)"
@@ -205,29 +303,46 @@ ensure_playwright() {
 }
 
 start_ui_dev_server() {
-  if curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
-    echo "[前端] dev server 已在运行：$UI_BASE_URL"
-    return 0
+  if ! is_true "$AUTO_START_UI"; then
+    if curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
+      echo "[前端] dev server 已在运行：$UI_BASE_URL"
+      return 0
+    fi
   fi
 
   mkdir -p "$ROOT_DIR/logs"
   local ui_log="$ROOT_DIR/logs/ui_dev_server.log"
 
+  local api_target="$API_BASE_URL"
+  if [[ "$api_target" != */ ]]; then
+    api_target="${api_target}/"
+  fi
+
   echo "[前端] 启动 dev server：$UI_BASE_URL"
   # 不使用 nohup：否则 stdin 会被重定向为 /dev/null，Tailwind 的 --watch 会因 stdin 结束而立刻退出，导致样式丢失（页面看起来“空白/错乱”）
-  (cd web && npm run dev >"$ui_log" 2>&1 & echo $! > /tmp/ragflow_ui_dev.pid)
+  (cd web && RAGFLOW_API_BASE_URL="$api_target" npm run dev >"$ui_log" 2>&1 & echo $! > /tmp/ragflow_ui_dev.pid)
   UI_DEV_PID="$(cat /tmp/ragflow_ui_dev.pid)"
   trap cleanup EXIT
 
+  local detected_url=""
   for _ in $(seq 1 120); do
-    if curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
-      echo "[前端] dev server 已就绪（pid=$UI_DEV_PID，日志：$ui_log）"
+    if [[ -z "$detected_url" && -f "$ui_log" ]]; then
+      detected_url="$(rg -a -o "http://localhost:[0-9]{2,5}" "$ui_log" | head -n 1 || true)"
+      if [[ -n "$detected_url" ]]; then
+        UI_BASE_URL="${detected_url/localhost/127.0.0.1}"
+        echo "[前端] 解析到 dev server 地址：$UI_BASE_URL"
+      fi
+    fi
+
+    # AUTO_START_UI=true 时，确保等待的是“本次启动的 dev server”，避免误用已在运行的实例（其 proxy 目标可能不同）。
+    if [[ -n "$detected_url" ]] && curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
+      echo "[前端] dev server 已就绪（pid=${UI_DEV_PID}，日志：${ui_log}）"
       return 0
     fi
     sleep 1
   done
 
-  echo "[前端] dev server 启动超时（日志：$ui_log）" >&2
+  echo "[前端] dev server 启动超时（日志：${ui_log}）" >&2
   tail -n 50 "$ui_log" >&2 || true
   return 1
 }
@@ -334,9 +449,29 @@ import json, os
 print(json.dumps({"doc_id": os.environ["DOC_ID"], "page": 1, "size": 200, "keywords": ""}, ensure_ascii=False))
 PY
 )"
-  curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
-    -X POST "$API_BASE_URL/v1/chunk/list" \
-    -d "$CHUNK_LIST_PAYLOAD" > /tmp/ragflow_chunk_list.json
+  echo "[后端] 等待索引可检索（避免 ES refresh 延迟）..."
+  found_chunks="0"
+  for _ in $(seq 1 20); do
+    curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+      -X POST "$API_BASE_URL/v1/chunk/list" \
+      -d "$CHUNK_LIST_PAYLOAD" > /tmp/ragflow_chunk_list.json
+    CHUNK_CNT="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+obj = json.load(open("/tmp/ragflow_chunk_list.json"))
+chunks = (obj.get("data") or {}).get("chunks") or []
+print(len(chunks))
+PY
+)"
+    if [[ "$CHUNK_CNT" != "0" ]]; then
+      found_chunks="1"
+      break
+    fi
+    sleep 1
+  done
+  if [[ "$found_chunks" != "1" ]]; then
+    echo "[后端] chunk/list 始终为空，可能索引未写入或刷新异常（doc_id=${DOC_ID}）" >&2
+    exit 1
+  fi
 
   PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json
@@ -494,6 +629,43 @@ entry_pos = [p for p, _ in entry_list]
 if not entry_list:
     raise AssertionError("未找到条目文本 chunk（用于对齐图片 chunk）")
 
+def span_by_page(ck):
+    spans = {}
+    for p in ck.get("positions") or []:
+        if not isinstance(p, (list, tuple)) or len(p) < 5:
+            continue
+        try:
+            pn = int(p[0])
+            top = float(p[3])
+            bottom = float(p[4])
+        except Exception:
+            continue
+        if pn not in spans:
+            spans[pn] = [top, bottom]
+        else:
+            spans[pn][0] = min(spans[pn][0], top)
+            spans[pn][1] = max(spans[pn][1], bottom)
+    return {pn: (v[0], v[1]) for pn, v in spans.items()}
+
+
+entry_spans = [span_by_page(ck) for _, ck in entry_list]
+
+page_lr_bounds = {}
+for _, ck in entry_list:
+    for p in ck.get("positions") or []:
+        if not isinstance(p, (list, tuple)) or len(p) < 5:
+            continue
+        pn, left, right, _, _ = p
+        try:
+            pn = int(pn)
+            left = float(left)
+            right = float(right)
+        except Exception:
+            continue
+        b = page_lr_bounds.setdefault(pn, [10**9, -10**9])
+        b[0] = min(b[0], left)
+        b[1] = max(b[1], right)
+
 for _, ck in entry_list:
     content = ck.get("content_with_weight") or ""
     if not isinstance(content, str) or len(content) <= 300:
@@ -522,6 +694,27 @@ for _, ck in entry_list:
         sample = content[:160].replace("\n", "\\n")
         raise AssertionError(f"条目文本 chunk 坐标范围过小（疑似只覆盖首尾行）：h={max(heights):.1f} sample={sample!r}")
 
+    # 横向范围：不应“像只按标题宽度”，至少覆盖同页正文列宽的大部分
+    for p in poss:
+        if not isinstance(p, (list, tuple)) or len(p) < 5:
+            continue
+        pn, left, right, _, _ = p
+        try:
+            pn = int(pn)
+            left = float(left)
+            right = float(right)
+        except Exception:
+            continue
+        span = None
+        if pn in page_lr_bounds and page_lr_bounds[pn][1] > page_lr_bounds[pn][0]:
+            span = float(page_lr_bounds[pn][1] - page_lr_bounds[pn][0])
+        if not span or span <= 0:
+            continue
+        width = right - left
+        if width > 0 and width < 0.60 * span:
+            sample = content[:160].replace("\n", "\\n")
+            raise AssertionError(f"条目文本 chunk 横向范围过窄（疑似只按标题宽度）：w={width:.1f} span={span:.1f} page={pn} sample={sample!r}")
+
 for img_ck in sorted([ck for ck in chunks if is_image_chunk(ck)], key=pos_key):
     content = img_ck.get("content_with_weight") or ""
     if not isinstance(content, str):
@@ -539,12 +732,56 @@ for img_ck in sorted([ck for ck in chunks if is_image_chunk(ck)], key=pos_key):
         raise AssertionError(f"图片 chunk 混入多个公开号：{sorted(pubs)[:6]}")
 
     p = pos_key(img_ck)
-    idx = bisect_right(entry_pos, p) - 1
-    expected = entry_list[idx][1] if idx >= 0 else entry_list[0][1]
+    ins = bisect_right(entry_pos, p)
+    prev_idx = ins - 1 if ins - 1 >= 0 else None
+    next_idx = ins if ins < len(entry_list) else None
+    candidates = []
+    if prev_idx is not None:
+        candidates.append(prev_idx)
+    if next_idx is not None:
+        candidates.append(next_idx)
+    if not candidates:
+        continue
+
+    def score(pos2):
+        dp = abs(int(pos2[0]) - int(p[0]))
+        dt = abs(float(pos2[1]) - float(p[1]))
+        return dp * 1_000_000.0 + dt
+
+    # 与后端对齐逻辑保持一致：若图片 bbox 落在某条目文本 bbox 的纵向范围内，优先绑定该条目（比“就近”更稳）
+    best_idx = None
+    img_pn = None
+    img_top = None
+    img_bottom = None
+    poss = img_ck.get("positions") or []
+    if poss and isinstance(poss[0], (list, tuple)) and len(poss[0]) >= 5:
+        try:
+            img_pn = int(poss[0][0])
+            img_top = float(poss[0][3])
+            img_bottom = float(poss[0][4])
+        except Exception:
+            img_pn = None
+            img_top = None
+            img_bottom = None
+
+    def overlaps(span):
+        if img_top is None or img_bottom is None:
+            return False
+        return not (img_bottom < span[0] or img_top > span[1])
+
+    if img_pn is not None:
+        if prev_idx is not None and (img_pn in entry_spans[prev_idx]) and overlaps(entry_spans[prev_idx][img_pn]):
+            best_idx = prev_idx
+        elif next_idx is not None and (img_pn in entry_spans[next_idx]) and overlaps(entry_spans[next_idx][img_pn]):
+            best_idx = next_idx
+
+    if best_idx is None:
+        best_idx = min(candidates, key=lambda i: score(entry_pos[i]))
+    expected = entry_list[best_idx][1]
     expected_text = (expected.get("content_with_weight") or "").strip()
     if content.strip() != expected_text:
         sample = content[:160].replace("\n", "\\n")
-        raise AssertionError(f"图片 chunk 未对齐到最近条目文本（pos={p}）：{sample!r}")
+        raise AssertionError(f"图片 chunk 未对齐到所属条目文本（pos={p}）：{sample!r}")
 
 print("outlined_chunking_ok", {"cover_text_chunks": len(cover_text)})
 PY
@@ -730,9 +967,7 @@ frontend_e2e() {
   ensure_frontend_deps
   ensure_playwright
 
-  if is_true "$NO_EXIT"; then
-    start_ui_dev_server
-  fi
+  start_ui_dev_server
 
   echo "[前端] 运行 Playwright UI e2e (HEADLESS=${HEADLESS})"
   export UI_BASE_URL
@@ -766,13 +1001,16 @@ frontend_e2e() {
 
 case "$E2E_MODE" in
   all)
+    maybe_isolate_ports_for_headless
     backend_e2e
     frontend_e2e
     ;;
   backend)
+    maybe_isolate_ports_for_headless
     backend_e2e
     ;;
   frontend)
+    maybe_isolate_ports_for_headless
     frontend_e2e
     ;;
 esac

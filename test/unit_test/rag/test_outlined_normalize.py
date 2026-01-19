@@ -1,12 +1,25 @@
 import re
 
 
-def _mk_chunk(*, doc_type: str | None, content: str, page: int, top: int, left: int = 50):
+def _mk_chunk(
+    *,
+    doc_type: str | None,
+    content: str,
+    page: int,
+    top: int,
+    left: int = 50,
+    right: int | None = None,
+    bottom: int | None = None,
+):
+    if right is None:
+        right = left + 100
+    if bottom is None:
+        bottom = top + 10
     chunk: dict = {
         "content_with_weight": content,
         "page_num_int": [page],
         "top_int": [top],
-        "position_int": [(page, left, left + 100, top, top + 10)],
+        "position_int": [(page, left, right, top, bottom)],
     }
     if doc_type:
         chunk["doc_type_kwd"] = doc_type
@@ -115,6 +128,56 @@ def test_normalize_IMAGE占位图也应对齐到最近条目_但封面不对齐(
     assert chunks[0]["content_with_weight"] == "IMAGE"
     assert chunks[2].get("doc_type_kwd") == "image"
     assert chunks[2]["content_with_weight"] == entry["content_with_weight"]
+
+
+def test_normalize_图片块在条目文本之前也应对齐到最近条目():
+    from rag.app import outlined
+
+    entry_prev = _mk_chunk(
+        doc_type=None,
+        content="1、上一条标题\n链接到 incoPat：到 incoPat 中查看 CN900000000B申请日：2021-01-01\n摘要 (中文)：xxx\n摘要附图：",
+        page=7,
+        top=600,
+    )
+    img = _mk_chunk(doc_type="image", content="IMAGE", page=8, top=100, left=100)
+    entry_next = _mk_chunk(
+        doc_type=None,
+        content="2、下一条标题\n链接到 incoPat：到 incoPat 中查看 CN900000001B申请日：2021-01-02\n摘要 (中文)：yyy\n摘要附图：",
+        page=8,
+        top=300,
+    )
+    chunks = [entry_prev, img, entry_next]
+
+    outlined._normalize_outlined_chunks(chunks)
+
+    assert chunks[1].get("doc_type_kwd") == "image"
+    assert chunks[1]["content_with_weight"] == entry_next["content_with_weight"]
+
+
+def test_normalize_图片块落在上一条目范围内应优先绑定上一条目():
+    from rag.app import outlined
+
+    entry_prev = _mk_chunk(
+        doc_type=None,
+        content="1、上一条标题\n链接到 incoPat：到 incoPat 中查看 CN900000000B申请日：2021-01-01\n摘要 (中文)：xxx\n摘要附图：",
+        page=5,
+        top=300,
+        bottom=800,
+    )
+    img = _mk_chunk(doc_type="image", content="IMAGE", page=5, top=594, bottom=726, left=107, right=318)
+    entry_next = _mk_chunk(
+        doc_type=None,
+        content="2、下一条标题\n链接到 incoPat：到 incoPat 中查看 CN900000001B申请日：2021-01-02\n摘要 (中文)：yyy\n摘要附图：",
+        page=5,
+        top=780,
+        bottom=900,
+    )
+    chunks = [entry_prev, img, entry_next]
+
+    outlined._normalize_outlined_chunks(chunks)
+
+    assert chunks[1].get("doc_type_kwd") == "image"
+    assert chunks[1]["content_with_weight"] == entry_prev["content_with_weight"]
 
 
 def test_normalize_条目缺少公开号时可从目录表补齐():

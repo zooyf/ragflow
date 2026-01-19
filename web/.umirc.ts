@@ -5,6 +5,15 @@ import { appName } from './src/conf.json';
 import routes from './src/routes';
 const ESLintPlugin = require('eslint-webpack-plugin');
 
+const normalizeProxyTarget = (target: string) =>
+  target.endsWith('/') ? target : `${target}/`;
+const ADMIN_BASE_URL = normalizeProxyTarget(
+  process.env.RAGFLOW_ADMIN_BASE_URL || 'http://127.0.0.1:9381/',
+);
+const API_BASE_URL = normalizeProxyTarget(
+  process.env.RAGFLOW_API_BASE_URL || 'http://127.0.0.1:9380/',
+);
+
 export default defineConfig({
   title: appName,
   outputPath: 'dist',
@@ -41,14 +50,14 @@ export default defineConfig({
   proxy: [
     {
       context: ['/api/v1/admin'],
-      target: 'http://127.0.0.1:9381/',
+      target: ADMIN_BASE_URL,
       changeOrigin: true,
       ws: true,
       logger: console,
     },
     {
       context: ['/api', '/v1'],
-      target: 'http://127.0.0.1:9380/',
+      target: API_BASE_URL,
       changeOrigin: true,
       ws: true,
       logger: console,
