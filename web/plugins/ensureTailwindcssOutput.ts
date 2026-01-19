@@ -5,6 +5,10 @@ import type { IApi } from 'umi';
 
 export default (api: IApi) => {
   api.onBeforeCompiler(() => {
+    if (api.env !== 'development') {
+      return;
+    }
+
     const generatedPath = path.join(
       api.paths.absTmpPath,
       'plugin-tailwindcss',
@@ -13,15 +17,12 @@ export default (api: IApi) => {
 
     try {
       fs.mkdirSync(path.dirname(generatedPath), { recursive: true });
-      const exists = fs.existsSync(generatedPath);
-      const needGenerate =
-        api.env === 'development' &&
-        (!exists || fs.statSync(generatedPath).size === 0);
+      if (!fs.existsSync(generatedPath)) {
+        fs.writeFileSync(generatedPath, '');
+      }
 
+      const needGenerate = fs.statSync(generatedPath).size === 0;
       if (!needGenerate) {
-        if (!exists) {
-          fs.writeFileSync(generatedPath, '');
-        }
         return;
       }
 
@@ -32,16 +33,20 @@ export default (api: IApi) => {
         api.logger.warn(
           `[ensureTailwindcssOutput] 缺少 tailwind.css 或 tailwind.config.js，已跳过预生成（input=${inputPath}, config=${configPath}）`,
         );
-        if (!fs.existsSync(generatedPath)) {
-          fs.writeFileSync(generatedPath, '');
-        }
         return;
       }
 
       const pkgPath = require.resolve('tailwindcss/package.json', {
         paths: [api.cwd],
       });
-      const tailwindBinRel = require(pkgPath).bin['tailwind'];
+      const binMap = require(pkgPath).bin || {};
+      const tailwindBinRel = binMap['tailwind'] || binMap['tailwindcss'];
+      if (!tailwindBinRel) {
+        api.logger.warn(
+          `[ensureTailwindcssOutput] 未找到 tailwindcss bin（pkg=${pkgPath}），已跳过预生成`,
+        );
+        return;
+      }
       const tailwindBinAbs = path.join(path.dirname(pkgPath), tailwindBinRel);
 
       const result = spawnSync(
@@ -66,9 +71,6 @@ export default (api: IApi) => {
         api.logger.warn(
           `[ensureTailwindcssOutput] Tailwind 预生成失败（exit=${result.status}）：${String(result.stderr || result.stdout || '')}`,
         );
-        if (!fs.existsSync(generatedPath)) {
-          fs.writeFileSync(generatedPath, '');
-        }
       }
     } catch (error) {
       api.logger.warn(

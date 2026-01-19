@@ -41,6 +41,13 @@ test.describe('聊天含图展示（UI e2e）', () => {
     const textarea = page.locator('textarea.field-sizing-content').first();
     await expect(textarea).toBeVisible({ timeout: 60_000 });
 
+    const twTranslateX = await page.evaluate(() =>
+      getComputedStyle(document.documentElement)
+        .getPropertyValue('--tw-translate-x')
+        .trim(),
+    );
+    expect(twTranslateX).toBe('0');
+
     await textarea.fill(question);
     await textarea.press('Enter');
 
