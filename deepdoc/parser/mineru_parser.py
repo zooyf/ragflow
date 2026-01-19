@@ -659,9 +659,13 @@ class MinerUParser(RAGFlowPdfParser):
                 caption = _as_text_lines(output.get("table_caption"))
                 footnote = _as_text_lines(output.get("table_footnote"))
                 text = "\n".join([p for p in [table_body, caption, footnote] if p]).strip()
-                if not text:
-                    text = "FAILED TO PARSE TABLE"
                 img = _load_image(output.get("table_img_path"))
+                if not text:
+                    # 没有解析出表格正文且无表格截图时，通常是 MinerU 的误报/半成品输出。
+                    # 继续输出为 table chunk 会在后续上下文拼接中污染相邻正文，造成“表格/标题/正文”错乱。
+                    if img is None:
+                        continue
+                    text = "FAILED TO PARSE TABLE"
                 tables.append(((img, text), _bbox_to_positions(output)))
                 continue
 

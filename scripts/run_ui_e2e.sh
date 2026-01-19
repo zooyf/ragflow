@@ -344,6 +344,7 @@ import json
 obj = json.load(open("/tmp/ragflow_chunk_list.json"))
 chunks = (obj.get("data") or {}).get("chunks") or []
 import re
+from bisect import bisect_right
 
 
 def page_of(ck) -> int:
@@ -361,6 +362,33 @@ def page_of(ck) -> int:
 
 def is_text_chunk(ck) -> bool:
     return not bool(ck.get("doc_type_kwd"))
+
+
+def pos_key(ck):
+    poss = ck.get("positions") or []
+    if poss and isinstance(poss[0], (list, tuple)) and len(poss[0]) >= 4:
+        try:
+            pn = int(poss[0][0])
+        except Exception:
+            pn = 10**9
+        try:
+            top = float(poss[0][3])
+        except Exception:
+            top = 10**9
+        try:
+            left = float(poss[0][1])
+        except Exception:
+            left = 10**9
+        return (pn, top, left)
+    return (10**9, 10**9, 10**9)
+
+
+def is_image_chunk(ck) -> bool:
+    return str(ck.get("doc_type_kwd") or "").strip().lower() == "image"
+
+
+def is_table_chunk(ck) -> bool:
+    return str(ck.get("doc_type_kwd") or "").strip().lower() == "table"
 
 
 cover_text = [ck for ck in chunks if page_of(ck) == 1 and is_text_chunk(ck)]
@@ -405,6 +433,85 @@ def assert_entry_single_chunk(pubno: str, title_line: str):
 
 assert_entry_single_chunk("CN112877192B", "1、一种封闭式核酸检测耗材及检测方法")
 assert_entry_single_chunk("CN118497321B", "1、一种基于核酸恒温扩增的核酸绝对定量系统和核酸绝对定量方法")
+
+
+# 目录表/图片/表格稳定性断言：防止标题-表格-正文错乱、伪表格、图片文本冗余/错配
+for ck in chunks:
+    content = ck.get("content_with_weight") or ""
+    if isinstance(content, str) and "FAILED TO PARSE TABLE" in content:
+        raise AssertionError("存在 FAILED TO PARSE TABLE 的 chunk（应被过滤/降级）")
+
+# 分类标题应与紧随目录表合并（避免标题独立成 chunk）
+for ck in chunks:
+    if not is_text_chunk(ck):
+        continue
+    if (ck.get("content_with_weight") or "").strip() in {"2、试剂类", "3、仪器耗材类"}:
+        raise AssertionError("分类标题未并入目录表（发现独立 chunk：2、试剂类/3、仪器耗材类）")
+
+
+def is_catalog_table(ck) -> bool:
+    if not is_table_chunk(ck):
+        return False
+    content = ck.get("content_with_weight") or ""
+    if not isinstance(content, str) or "<table" not in content:
+        return False
+    head = content[:800]
+    return ("类型" in head) and ("公开号" in head) and ("标题" in head)
+
+
+CATALOG_TABLE_PREFIX = re.compile(r"^\s*\d{1,3}[、.．]\s*.+类\s*\n\s*<table", re.DOTALL)
+catalog_tables = [ck for ck in chunks if is_catalog_table(ck)]
+if not catalog_tables:
+    raise AssertionError("未找到目录表 table chunk（期望至少 1 个）")
+for ck in catalog_tables:
+    content = ck.get("content_with_weight") or ""
+    if not CATALOG_TABLE_PREFIX.search(content):
+        sample = content[:180].replace("\n", "\\n")
+        raise AssertionError(f"目录表缺少分类标题或顺序错误（期望：标题在 <table> 前）：{sample!r}")
+    for bad in ("链接到 incoPat", "申请日", "摘要 (中文)", "摘要（中文）"):
+        if bad in content:
+            raise AssertionError(f"目录表被条目正文污染：命中 {bad!r}")
+
+
+def is_entry_text_chunk(ck) -> bool:
+    if not is_text_chunk(ck):
+        return False
+    content = ck.get("content_with_weight") or ""
+    if not isinstance(content, str) or not content.strip():
+        return False
+    if "申请日" not in content or "摘要" not in content:
+        return False
+    if "incoPat" not in content and "incopat" not in content:
+        return False
+    return bool(PUBNO_PATTERN.search(content))
+
+
+entry_list = sorted([(pos_key(ck), ck) for ck in chunks if is_entry_text_chunk(ck)], key=lambda x: x[0])
+entry_pos = [p for p, _ in entry_list]
+if not entry_list:
+    raise AssertionError("未找到条目文本 chunk（用于对齐图片 chunk）")
+
+for img_ck in sorted([ck for ck in chunks if is_image_chunk(ck)], key=pos_key):
+    content = img_ck.get("content_with_weight") or ""
+    if not isinstance(content, str):
+        continue
+    if content.count("链接到 incoPat") > 1:
+        raise AssertionError("图片 chunk 文本出现重复（链接到 incoPat 多次出现）")
+
+    pubs = set(PUBNO_PATTERN.findall(content))
+    if not pubs:
+        # 封面/装饰图等：跳过
+        continue
+    if len(pubs) > 1:
+        raise AssertionError(f"图片 chunk 混入多个公开号：{sorted(pubs)[:6]}")
+
+    p = pos_key(img_ck)
+    idx = bisect_right(entry_pos, p) - 1
+    expected = entry_list[idx][1] if idx >= 0 else entry_list[0][1]
+    expected_text = (expected.get("content_with_weight") or "").strip()
+    if content.strip() != expected_text:
+        sample = content[:160].replace("\n", "\\n")
+        raise AssertionError(f"图片 chunk 未对齐到最近条目文本（pos={p}）：{sample!r}")
 
 print("outlined_chunking_ok", {"cover_text_chunks": len(cover_text)})
 PY

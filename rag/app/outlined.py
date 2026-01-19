@@ -15,13 +15,13 @@
 #
 
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
 from common.parser_config_utils import normalize_layout_recognizer
-from rag.app import naive
-from rag.nlp import attach_media_context, rag_tokenizer, tokenize_chunks, tokenize_table
+from rag.nlp import rag_tokenizer, tokenize_chunks, tokenize_table
 
 
 _TITLE_PATTERNS = [
@@ -32,6 +32,9 @@ _TITLE_PATTERNS = [
 
 _LINE_TAG_PATTERN = re.compile(r"@@(?P<pn>[0-9-]+)\t(?P<x0>[0-9.]+)\t(?P<x1>[0-9.]+)\t(?P<top>[0-9.]+)\t(?P<bottom>[0-9.]+)##")
 _LINE_TAG_STRIPPER = re.compile(r"@@[0-9-]+\t[0-9.\t]+##")
+
+_CATEGORY_TITLE_PATTERN = re.compile(r"^\s*(?P<num>\d{1,3})[、.．]\s*(?P<name>.+?类)\s*$")
+_PUBNO_PATTERN = re.compile(r"CN\d{6,}[A-Z0-9]*")
 
 
 @dataclass(frozen=True)
@@ -160,10 +163,226 @@ def _is_title_line(text: str) -> bool:
     return False
 
 
+def _normalize_outlined_chunks(chunks: list[dict], *, eng: bool = False) -> list[dict]:
+    """
+    Outlined 分片后处理：
+    - 目录表（方法类/试剂类/仪器耗材类）仅保留“分类标题 + <table>...”，避免被条目正文污染。
+    - 分类标题（如“2、试剂类”）与紧随的目录表合并为一个 chunk。
+    - 删除“FAILED TO PARSE TABLE”这类伪表格块（无有效表格且无图）。
+    - 图片 chunk 的文本统一对齐到其所属条目文本，避免错配/重复。
+    """
+
+    if not chunks:
+        return chunks
+
+    def _get_text(ck: dict) -> str:
+        val = ck.get("content_with_weight")
+        if isinstance(val, str):
+            return val
+        val = ck.get("text")
+        return val if isinstance(val, str) else ""
+
+    def _set_text(ck: dict, text: str) -> None:
+        if "content_with_weight" in ck:
+            ck["content_with_weight"] = text
+        else:
+            ck["content_with_weight"] = text
+        if "content_ltks" in ck:
+            ck["content_ltks"] = rag_tokenizer.tokenize(text)
+        if "content_sm_ltks" in ck:
+            ck["content_sm_ltks"] = rag_tokenizer.fine_grained_tokenize(ck.get("content_ltks") or rag_tokenizer.tokenize(text))
+
+    def _doc_type(ck: dict) -> str:
+        return str(ck.get("doc_type_kwd") or "").strip().lower()
+
+    def _is_text_chunk(ck: dict) -> bool:
+        return _doc_type(ck) == ""
+
+    def _is_table_chunk(ck: dict) -> bool:
+        return _doc_type(ck) == "table"
+
+    def _is_image_chunk(ck: dict) -> bool:
+        return _doc_type(ck) == "image"
+
+    def _pos_key(ck: dict) -> tuple[int, float, float]:
+        poss = ck.get("position_int") or []
+        if poss and isinstance(poss, (list, tuple)):
+            first = poss[0]
+            if isinstance(first, (list, tuple)) and len(first) >= 4:
+                try:
+                    pn = int(first[0])
+                except Exception:
+                    pn = 10**9
+                try:
+                    left = float(first[1])
+                except Exception:
+                    left = 10**9
+                try:
+                    top = float(first[3])
+                except Exception:
+                    top = 10**9
+                return pn, top, left
+
+        pn = (ck.get("page_num_int") or [10**9])[0]
+        top = (ck.get("top_int") or [10**9])[0]
+        return int(pn) if pn is not None else 10**9, float(top) if top is not None else 10**9, 10**9
+
+    chunks.sort(key=_pos_key)
+
+    category_titles: dict[str, str] = {}
+    category_nums: set[int] = set()
+    for ck in chunks:
+        if not _is_text_chunk(ck):
+            continue
+        text = _get_text(ck).strip()
+        match = _CATEGORY_TITLE_PATTERN.match(text)
+        if not match:
+            continue
+        try:
+            num = int(match.group("num"))
+        except Exception:
+            continue
+        name = (match.group("name") or "").strip()
+        if not name:
+            continue
+        category_titles[name] = text
+        category_nums.add(num)
+
+    def _is_failed_table(ck: dict) -> bool:
+        if not _is_table_chunk(ck):
+            return False
+        text = _get_text(ck)
+        if not isinstance(text, str) or not text.strip():
+            return True
+        if "FAILED TO PARSE TABLE" not in text:
+            return False
+        # 有图片时 tokenize_table 通常会把它改成 image chunk；这里保守：无图才删。
+        return ck.get("image") is None
+
+    def _infer_category_title(table_html: str) -> str | None:
+        if not table_html:
+            return None
+        # 仅针对目录表：包含“类型/公开号/标题”表头
+        head = table_html[:600]
+        if not ("类型" in head and "公开号" in head and "标题" in head):
+            return None
+
+        if "方法类" in table_html:
+            return "1、方法类"
+        # 若 PDF 中缺失分类标题行，也尽量补齐（数字无法可靠推断时，退化为“X类”）
+        if "试剂类" in table_html:
+            return next((t for name, t in category_titles.items() if "试剂类" in name), "试剂类")
+        if "仪器耗材类" in table_html:
+            return next((t for name, t in category_titles.items() if "仪器耗材类" in name), "仪器耗材类")
+        return None
+
+    def _normalize_table_text(text: str, heading: str | None) -> str:
+        if not text:
+            return text
+        if "<table" not in text:
+            return text
+        pos = text.find("<table")
+        table_html = text[pos:].strip()
+
+        if heading:
+            return f"{heading}\n{table_html}".strip()
+
+        # prefix 里若只有分类标题则保留，否则丢弃（避免把条目正文拼进目录表）
+        prefix = text[:pos].strip()
+        match = _CATEGORY_TITLE_PATTERN.match(prefix)
+        if match:
+            return f"{prefix}\n{table_html}".strip()
+
+        inferred = _infer_category_title(table_html)
+        if inferred:
+            return f"{inferred}\n{table_html}".strip()
+        return table_html
+
+    normalized: list[dict] = []
+    i = 0
+    while i < len(chunks):
+        ck = chunks[i]
+
+        if _is_failed_table(ck):
+            i += 1
+            continue
+
+        if _is_text_chunk(ck):
+            text = _get_text(ck).strip()
+            match = _CATEGORY_TITLE_PATTERN.match(text)
+            if match and i + 1 < len(chunks) and _is_table_chunk(chunks[i + 1]):
+                nxt = chunks[i + 1]
+                pn1, top1, _ = _pos_key(ck)
+                pn2, top2, _ = _pos_key(nxt)
+                # 同页且相近：把分类标题并入目录表
+                if pn1 == pn2 and (top2 - top1) <= 160:
+                    new_text = _normalize_table_text(_get_text(nxt), text)
+                    _set_text(nxt, new_text)
+                    normalized.append(nxt)
+                    i += 2
+                    continue
+
+            normalized.append(ck)
+            i += 1
+            continue
+
+        if _is_table_chunk(ck):
+            new_text = _normalize_table_text(_get_text(ck), None)
+            if new_text != _get_text(ck):
+                _set_text(ck, new_text)
+            normalized.append(ck)
+            i += 1
+            continue
+
+        normalized.append(ck)
+        i += 1
+
+    chunks[:] = normalized
+    chunks.sort(key=_pos_key)
+
+    def _is_entry_text_chunk(ck: dict) -> bool:
+        if not _is_text_chunk(ck):
+            return False
+        text = _get_text(ck)
+        if not text or not isinstance(text, str):
+            return False
+        if "申请日" not in text or "摘要" not in text:
+            return False
+        if "incoPat" not in text and "incopat" not in text:
+            return False
+        return bool(_PUBNO_PATTERN.search(text))
+
+    entry_list = sorted([( _pos_key(ck), ck) for ck in chunks if _is_entry_text_chunk(ck)], key=lambda x: x[0])
+    entry_pos = [p for p, _ in entry_list]
+
+    for ck in chunks:
+        if not _is_image_chunk(ck):
+            continue
+
+        cur_text = _get_text(ck)
+        if isinstance(cur_text, str):
+            # 仅对“条目相关图片”做对齐，避免封面/装饰图被强行绑定到条目。
+            if not (_PUBNO_PATTERN.search(cur_text) or ("摘要附图" in cur_text) or ("incoPat" in cur_text) or ("incopat" in cur_text)):
+                continue
+
+        if not entry_list:
+            continue
+        idx = bisect_right(entry_pos, _pos_key(ck)) - 1
+        entry = entry_list[idx][1] if idx >= 0 else entry_list[0][1]
+        entry_text = _get_text(entry)
+        if not entry_text:
+            continue
+        _set_text(ck, entry_text)
+
+    return chunks
+
+
 def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", callback=None, **kwargs):
     """
     Outlined：按“标题/条目”结构分片（适用于报告类 PDF），并保留表格/图片为独立 chunk。
     """
+    from rag.app import naive
+
     if not str(filename).lower().endswith(".pdf"):
         return naive.chunk(
             filename,
@@ -318,7 +537,6 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
     if chunk_texts:
         res.extend(tokenize_chunks(chunk_texts, doc, is_english, pdf_parser))
 
-    if table_context_size or image_context_size:
-        attach_media_context(res, table_context_size, image_context_size)
+    _normalize_outlined_chunks(res, eng=is_english)
 
     return res
