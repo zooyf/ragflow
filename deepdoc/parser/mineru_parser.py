@@ -567,9 +567,16 @@ class MinerUParser(RAGFlowPdfParser):
             t = (text or "").strip()
             if not t:
                 return False
-            if len(t) > 80:
+            if len(t) > 80 and not (
+                re.search(r"CN\d{4,}", t)
+                or any(k in t for k in ("链接到", "申请日", "公开", "申请人", "摘要", "标题"))
+            ):
                 return False
-            return bool(re.match(r"^\s*\d{1,3}[、.．]\s*\S", t) or re.match(r"^\s*[一二三四五六七八九十百]+[、.．]\s*\S", t) or re.match(r"^\s*第[一二三四五六七八九十百0-9]+[章节条]\S*", t))
+            return bool(
+                re.match(r"^\s*\d{1,3}[、.．]\s*\S", t)
+                or re.match(r"^\s*[一二三四五六七八九十百]+[、.．]\s*\S", t)
+                or re.match(r"^\s*第[一二三四五六七八九十百0-9]+[章节条]\S*", t)
+            )
 
         def _collect_prev_text_context(
             items: list[dict[str, Any]],
@@ -577,25 +584,69 @@ class MinerUParser(RAGFlowPdfParser):
             page_idx: int,
             max_tokens: int = 256,
         ) -> str:
-            buf: list[str] = []
-            tokens = 0
+            """
+            给图片块补充同页上文（尽量包含“条目标题/公开号/链接”等关键信息）。
+
+            旧逻辑按 token 预算从图片向上回溯，摘要较长时容易在到达标题前就截断，导致图片 chunk
+            只带摘要片段，检索/只返图选择会偏到其它条目。
+            """
+
+            def _get_text_block(it: dict[str, Any]) -> str:
+                tp = it.get("type")
+                if tp == MinerUContentType.TEXT:
+                    return (it.get("text") or "").strip()
+                if tp == MinerUContentType.LIST:
+                    items_ = it.get("list_items") or []
+                    if isinstance(items_, list):
+                        return "\n".join([v for v in items_ if isinstance(v, str) and v.strip()]).strip()
+                return ""
+
+            blocks: list[str] = []
             for j in range(start_idx - 1, -1, -1):
                 it = items[j]
                 if it.get("page_idx") != page_idx:
                     break
-                if it.get("type") != MinerUContentType.TEXT:
-                    continue
-                txt = (it.get("text") or "").strip()
+                txt = _get_text_block(it)
                 if not txt:
                     continue
-                buf.append(txt)
-                tokens += max(0, num_tokens_from_string(txt))
+                blocks.append(txt)
                 if _is_title(txt):
                     break
+
+            blocks.reverse()
+            if not blocks:
+                return ""
+
+            # header：优先把“标题/公开号/关键字段”带上（限制行数，避免太长）
+            header: list[str] = []
+            for b in blocks:
+                header.append(b)
+                if len(header) >= 8:
+                    break
+                # 摘要字段通常已足够包含标题+元信息
+                if "摘要" in b:
+                    break
+
+            header_text = "\n".join(header).strip()
+
+            # tail：贴近图片附近的上文（按 token 预算裁剪）
+            tail: list[str] = []
+            tokens = 0
+            for b in reversed(blocks):
                 if tokens >= max_tokens:
                     break
-            buf.reverse()
-            return "\n".join(buf).strip()
+                tail.append(b)
+                tokens += max(0, num_tokens_from_string(b))
+            tail.reverse()
+            tail_text = "\n".join(tail).strip()
+
+            if not header_text:
+                return tail_text
+            if not tail_text:
+                return header_text
+            if header_text in tail_text:
+                return tail_text
+            return (header_text + "\n" + tail_text).strip()
 
         tables = []
         for i, output in enumerate(outputs):

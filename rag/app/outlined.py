@@ -150,9 +150,14 @@ def _is_title_line(text: str) -> bool:
     t = text.strip()
     if not t:
         return False
-    if len(t) > 80:
-        return False
-    return any(p.search(t) for p in _TITLE_PATTERNS)
+    if any(p.search(t) for p in _TITLE_PATTERNS):
+        if len(t) <= 80:
+            return True
+        # MinerU 有时会把“标题 + 链接/公开号/摘要字段”拼在同一行，导致标题行很长。
+        # 若仍按长度阈值判定，会把多个条目合并到同一 chunk，进而导致检索/只返图选图错乱。
+        if re.search(r"CN\d{4,}", t) or any(k in t for k in ("链接到", "申请日", "公开", "申请人", "摘要", "标题")):
+            return True
+    return False
 
 
 def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", callback=None, **kwargs):

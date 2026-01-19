@@ -488,49 +488,51 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
                 doc_type = ck.get("doc_type_kwd") or ck.get("doc_type") or ""
                 return str(doc_type).strip().lower() == "image"
 
-            def pick_image_idxs(max_n: int = 3) -> list[int]:
-                image_idxs: list[int] = []
+            def pick_image_idxs(max_n: int = 3, title_hint: str | None = None) -> list[int]:
+                matched: list[int] = []
+                fallback: list[int] = []
+
+                def get_content(ck) -> str:
+                    v = ck.get("content_with_weight")
+                    if isinstance(v, str) and v.strip():
+                        return v
+                    v = ck.get("content")
+                    if isinstance(v, str):
+                        return v
+                    return ""
+
                 for i, ck in enumerate(kbinfos["chunks"]):
                     if is_image_doc(ck) and has_image(ck):
-                        image_idxs.append(i)
-                    if len(image_idxs) >= max_n:
+                        if title_hint and title_hint in get_content(ck):
+                            matched.append(i)
+                        else:
+                            fallback.append(i)
+                    if len(matched) >= max_n:
                         break
-                if image_idxs:
-                    return image_idxs
+                if matched:
+                    return matched[:max_n]
+                if fallback:
+                    return fallback[:max_n]
 
+                any_imgs: list[int] = []
                 for i, ck in enumerate(kbinfos["chunks"]):
                     if has_image(ck):
-                        image_idxs.append(i)
-                    if len(image_idxs) >= max_n:
+                        any_imgs.append(i)
+                    if len(any_imgs) >= max_n:
                         break
-                return image_idxs
+                return any_imgs
 
             if only_images_request:
-                cited_order: list[int] = []
-                for match in re.finditer(r"\[ID:([0-9]+)\]", answer):
-                    ii = int(match.group(1))
-                    if 0 <= ii < len(kbinfos["chunks"]):
-                        cited_order.append(ii)
+                title_hint = None
+                if isinstance(questions[-1], str):
+                    q = questions[-1]
+                    if "只返回" in q:
+                        q = q.split("只返回", 1)[0]
+                    q = q.split("，", 1)[0].split(",", 1)[0].strip()
+                    if q:
+                        title_hint = q
 
-                source_idxs = cited_order or sorted(idx)
-
-                cited_image_idxs: list[int] = []
-                for ii in source_idxs:
-                    ck = kbinfos["chunks"][ii]
-                    if is_image_doc(ck) and has_image(ck):
-                        cited_image_idxs.append(ii)
-                    if len(cited_image_idxs) >= 3:
-                        break
-
-                if not cited_image_idxs:
-                    for ii in source_idxs:
-                        ck = kbinfos["chunks"][ii]
-                        if has_image(ck):
-                            cited_image_idxs.append(ii)
-                        if len(cited_image_idxs) >= 3:
-                            break
-
-                image_idxs = cited_image_idxs or pick_image_idxs()
+                image_idxs = pick_image_idxs(title_hint=title_hint)
                 if image_idxs:
                     answer = " ".join(f"[ID:{i}]" for i in image_idxs)
                     idx = set(image_idxs)
@@ -853,52 +855,56 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
             doc_type = ck.get("doc_type_kwd") or ck.get("doc_type") or ""
             return str(doc_type).strip().lower() == "image"
 
-        def pick_image_idxs(max_n: int = 3) -> list[int]:
-            image_idxs: list[int] = []
+        def pick_image_idxs(max_n: int = 3, title_hint: str | None = None) -> list[int]:
+            matched: list[int] = []
+            fallback: list[int] = []
+
+            def get_content(ck) -> str:
+                v = ck.get("content_with_weight")
+                if isinstance(v, str) and v.strip():
+                    return v
+                v = ck.get("content")
+                if isinstance(v, str):
+                    return v
+                return ""
+
             for i, ck in enumerate(kbinfos["chunks"]):
                 if is_image_doc(ck) and has_image(ck):
-                    image_idxs.append(i)
-                if len(image_idxs) >= max_n:
+                    if title_hint and title_hint in get_content(ck):
+                        matched.append(i)
+                    else:
+                        fallback.append(i)
+                if len(matched) >= max_n:
                     break
-            if image_idxs:
-                return image_idxs
+            if matched:
+                return matched[:max_n]
+            if fallback:
+                return fallback[:max_n]
 
+            any_imgs: list[int] = []
             for i, ck in enumerate(kbinfos["chunks"]):
                 if has_image(ck):
-                    image_idxs.append(i)
-                if len(image_idxs) >= max_n:
+                    any_imgs.append(i)
+                if len(any_imgs) >= max_n:
                     break
-            return image_idxs
+            return any_imgs
 
         if only_images_request:
-            cited_image_idxs: list[int] = []
-            for i in idx:
-                try:
-                    ii = int(i)
-                except Exception:
-                    continue
-                ck = kbinfos["chunks"][ii]
-                if is_image_doc(ck) and has_image(ck):
-                    cited_image_idxs.append(ii)
-                if len(cited_image_idxs) >= 3:
-                    break
+            title_hint = None
+            if isinstance(question, str):
+                q = question
+                if "只返回" in q:
+                    q = q.split("只返回", 1)[0]
+                q = q.split("，", 1)[0].split(",", 1)[0].strip()
+                if q:
+                    title_hint = q
 
-            if not cited_image_idxs:
-                for i in idx:
-                    try:
-                        ii = int(i)
-                    except Exception:
-                        continue
-                    ck = kbinfos["chunks"][ii]
-                    if has_image(ck):
-                        cited_image_idxs.append(ii)
-                    if len(cited_image_idxs) >= 3:
-                        break
-
-            image_idxs = cited_image_idxs or pick_image_idxs()
+            image_idxs = pick_image_idxs(title_hint=title_hint)
             if image_idxs:
                 answer = " ".join(f"[ID:{i}]" for i in image_idxs)
                 idx = set(image_idxs)
+            else:
+                idx = set([])
         elif not idx:
             image_idxs = pick_image_idxs()
             if image_idxs:

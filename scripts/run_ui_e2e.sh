@@ -343,6 +343,7 @@ import json
 
 obj = json.load(open("/tmp/ragflow_chunk_list.json"))
 chunks = (obj.get("data") or {}).get("chunks") or []
+import re
 
 
 def page_of(ck) -> int:
@@ -365,6 +366,17 @@ def is_text_chunk(ck) -> bool:
 cover_text = [ck for ck in chunks if page_of(ck) == 1 and is_text_chunk(ck)]
 if len(cover_text) > 3:
     raise AssertionError(f"封面页文本 chunk 过多：{len(cover_text)}（期望 <= 3）")
+
+PUBNO_PATTERN = re.compile(r"CN\d{6,}[A-Z0-9]*")
+for ck in chunks:
+    if not is_text_chunk(ck):
+        continue
+    content = ck.get("content_with_weight") or ""
+    if not isinstance(content, str) or not content.strip():
+        continue
+    pubs = set(PUBNO_PATTERN.findall(content))
+    if len(pubs) > 1:
+        raise AssertionError(f"发现多个公开号合并到一个 chunk：{sorted(pubs)[:6]}")
 
 
 def assert_entry_single_chunk(pubno: str, title_line: str):
