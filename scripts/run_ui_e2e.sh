@@ -292,6 +292,7 @@ PY
 
   echo "[后端] 等待解析完成（可能需要几分钟）..."
   export KB_ID
+  local parse_done="0"
   for i in $(seq 1 80); do
     curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
       -X POST "$API_BASE_URL/v1/document/list?kb_id=$KB_ID" \
@@ -300,7 +301,11 @@ PY
     RES="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json, os
 obj = json.load(open("/tmp/ragflow_doc_list.json"))
-items = obj.get("data", {}).get("docs", []) if isinstance(obj.get("data"), dict) else obj.get("data", [])
+data = obj.get("data")
+if isinstance(data, dict):
+  items = data.get("docs") or []
+else:
+  items = data or []
 doc_id = os.environ["DOC_ID"]
 match = next((d for d in items if d.get("id") == doc_id), None)
 if not match:
@@ -310,10 +315,87 @@ else:
 PY
 )"
     echo "[$i] $RES"
-    echo "$RES" | rg -q 'run=3' && break
+    if echo "$RES" | rg -q 'run=3'; then
+      parse_done="1"
+      break
+    fi
     echo "$RES" | rg -q 'run=4' && { echo "解析失败" >&2; exit 1; }
     sleep 5
   done
+  if [[ "$parse_done" != "1" ]]; then
+    echo "解析超时：80 轮轮询仍未完成（doc_id=$DOC_ID kb_id=$KB_ID）" >&2
+    exit 1
+  fi
+
+  echo "[后端] 验证 Outlined 分片结构（封面<=3 chunk，条目标题与正文同 chunk）"
+  export DOC_ID
+  CHUNK_LIST_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json, os
+print(json.dumps({"doc_id": os.environ["DOC_ID"], "page": 1, "size": 200, "keywords": ""}, ensure_ascii=False))
+PY
+)"
+  curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/chunk/list" \
+    -d "$CHUNK_LIST_PAYLOAD" > /tmp/ragflow_chunk_list.json
+
+  PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+
+obj = json.load(open("/tmp/ragflow_chunk_list.json"))
+chunks = (obj.get("data") or {}).get("chunks") or []
+
+
+def page_of(ck) -> int:
+    poss = ck.get("positions") or []
+    if not poss:
+        return -1
+    first = poss[0]
+    if isinstance(first, (list, tuple)) and first:
+        try:
+            return int(first[0])
+        except Exception:
+            return -1
+    return -1
+
+
+def is_text_chunk(ck) -> bool:
+    return not bool(ck.get("doc_type_kwd"))
+
+
+cover_text = [ck for ck in chunks if page_of(ck) == 1 and is_text_chunk(ck)]
+if len(cover_text) > 3:
+    raise AssertionError(f"封面页文本 chunk 过多：{len(cover_text)}（期望 <= 3）")
+
+
+def assert_entry_single_chunk(pubno: str, title_line: str):
+    candidates = []
+    for ck in chunks:
+        if not is_text_chunk(ck):
+            continue
+        content = ck.get("content_with_weight") or ""
+        if pubno in content and ("申请日" in content) and ("摘要" in content):
+            candidates.append(content)
+
+    if not candidates:
+        raise AssertionError(f"未找到包含 {pubno} 的条目文本 chunk")
+
+    matched = [c for c in candidates if title_line in c]
+    if not matched:
+        sample = candidates[0][:180].replace("\n", "\\n")
+        raise AssertionError(f"{pubno} 条目 chunk 未包含标题行：{title_line}；示例={sample!r}")
+
+    for ck in chunks:
+        if not is_text_chunk(ck):
+            continue
+        if (ck.get("content_with_weight") or "").strip() == title_line:
+            raise AssertionError(f"发现标题独立成 chunk：{title_line}")
+
+
+assert_entry_single_chunk("CN112877192B", "1、一种封闭式核酸检测耗材及检测方法")
+assert_entry_single_chunk("CN118497321B", "1、一种基于核酸恒温扩增的核酸绝对定量系统和核酸绝对定量方法")
+
+print("outlined_chunking_ok", {"cover_text_chunks": len(cover_text)})
+PY
 
   DIALOG_NAME="e2e-chat-ui-$(date +%Y%m%d-%H%M%S)"
   export KB_ID DIALOG_NAME
