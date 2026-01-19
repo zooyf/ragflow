@@ -58,8 +58,23 @@ from api.db.services.task_service import TaskService, has_canceled, CANVAS_DEBUG
 from api.db.services.file2document_service import File2DocumentService
 from common.versions import get_ragflow_version
 from api.db.db_models import close_connection
-from rag.app import laws, paper, presentation, manual, qa, table, book, resume, picture, naive, one, audio, \
-    email, tag
+from rag.app import (
+    audio,
+    book,
+    email,
+    laws,
+    manual,
+    naive,
+    one,
+    outlined,
+    paper,
+    picture,
+    presentation,
+    qa,
+    resume,
+    table,
+    tag,
+)
 from rag.nlp import search, rag_tokenizer, add_positions
 from rag.raptor import RecursiveAbstractiveProcessing4TreeOrganizedRetrieval as Raptor
 from common.token_utils import num_tokens_from_string, truncate
@@ -88,7 +103,8 @@ FACTORY = {
     ParserType.AUDIO.value: audio,
     ParserType.EMAIL.value: email,
     ParserType.KG.value: naive,
-    ParserType.TAG.value: tag
+    ParserType.TAG.value: tag,
+    ParserType.OUTLINED.value: outlined,
 }
 
 TASK_TYPE_TO_PIPELINE_TASK_TYPE = {
@@ -283,8 +299,26 @@ async def build_chunks(task, progress_callback):
         try:
             d = copy.deepcopy(document)
             d.update(chunk)
-            d["id"] = xxhash.xxh64(
-                (chunk["content_with_weight"] + str(d["doc_id"])).encode("utf-8", "surrogatepass")).hexdigest()
+            content_with_weight = chunk.get("content_with_weight") or ""
+            if not isinstance(content_with_weight, str):
+                content_with_weight = str(content_with_weight)
+
+            id_source = content_with_weight + str(d["doc_id"])
+
+            # 避免图片/表格等媒体 chunk 在缺少 caption 时内容高度重复（例如大量都是 "IMAGE"），导致哈希碰撞被误去重。
+            # 对“短内容 + 含图”的 chunk 将位置信息纳入哈希种子，保证同页不同图不会被合并为同一 chunk。
+            has_image = bool(chunk.get("image"))
+            doc_type_kwd = str(chunk.get("doc_type_kwd") or "").strip().lower()
+            is_short = num_tokens_from_string(content_with_weight) <= 32
+            if has_image and (doc_type_kwd in {"image", "table"} or is_short):
+                pos = chunk.get("position_int") or chunk.get("positions") or chunk.get("position")
+                if pos:
+                    try:
+                        id_source += "|" + json.dumps(pos, ensure_ascii=False, sort_keys=True)
+                    except Exception:
+                        id_source += "|" + str(pos)
+
+            d["id"] = xxhash.xxh64(id_source.encode("utf-8", "surrogatepass")).hexdigest()
             d["create_time"] = str(datetime.now()).replace("T", " ")[:19]
             d["create_timestamp_flt"] = datetime.now().timestamp()
             if not d.get("image"):

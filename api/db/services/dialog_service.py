@@ -482,6 +482,72 @@ async def async_chat(dialog, messages, stream=True, **kwargs):
 
             answer, idx = repair_bad_citation_formats(answer, kbinfos, idx)
 
+            only_images_request = isinstance(questions[-1], str) and ("只返回" in questions[-1] and "图片" in questions[-1])
+
+            def has_image(ck) -> bool:
+                return bool(ck.get("image_id") or ck.get("img_id"))
+
+            def is_image_doc(ck) -> bool:
+                doc_type = ck.get("doc_type_kwd") or ck.get("doc_type") or ""
+                return str(doc_type).strip().lower() == "image"
+
+            def pick_image_idxs(max_n: int = 3, title_hint: str | None = None) -> list[int]:
+                matched: list[int] = []
+                fallback: list[int] = []
+
+                def get_content(ck) -> str:
+                    v = ck.get("content_with_weight")
+                    if isinstance(v, str) and v.strip():
+                        return v
+                    v = ck.get("content")
+                    if isinstance(v, str):
+                        return v
+                    return ""
+
+                for i, ck in enumerate(kbinfos["chunks"]):
+                    if is_image_doc(ck) and has_image(ck):
+                        if title_hint and title_hint in get_content(ck):
+                            matched.append(i)
+                        else:
+                            fallback.append(i)
+                    if len(matched) >= max_n:
+                        break
+                if matched:
+                    return matched[:max_n]
+                if fallback:
+                    return fallback[:max_n]
+
+                any_imgs: list[int] = []
+                for i, ck in enumerate(kbinfos["chunks"]):
+                    if has_image(ck):
+                        any_imgs.append(i)
+                    if len(any_imgs) >= max_n:
+                        break
+                return any_imgs
+
+            if only_images_request:
+                title_hint = None
+                if isinstance(questions[-1], str):
+                    q = questions[-1]
+                    if "只返回" in q:
+                        q = q.split("只返回", 1)[0]
+                    q = q.split("，", 1)[0].split(",", 1)[0].strip()
+                    if q:
+                        title_hint = q
+
+                image_idxs = pick_image_idxs(title_hint=title_hint)
+                if image_idxs:
+                    answer = " ".join(f"[ID:{i}]" for i in image_idxs)
+                    idx = set(image_idxs)
+                else:
+                    idx = set([])
+            elif not idx:
+                image_idxs = pick_image_idxs()
+                if image_idxs:
+                    suffix = " ".join(f"[ID:{i}]" for i in image_idxs)
+                    answer = (answer.strip() + "\n\n" + suffix) if answer.strip() else suffix
+                    idx.update(image_idxs)
+
             idx = set([kbinfos["chunks"][int(i)]["doc_id"] for i in idx])
             recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
             if not recall_docs:
@@ -781,8 +847,82 @@ async def async_ask(question, kb_ids, tenant_id, chat_llm_name=None, search_conf
 
     def decorate_answer(answer):
         nonlocal knowledges, kbinfos, sys_prompt
-        answer, idx = retriever.insert_citations(answer, [ck["content_ltks"] for ck in kbinfos["chunks"]], [ck["vector"] for ck in kbinfos["chunks"]],
-                                                 embd_mdl, tkweight=0.7, vtweight=0.3)
+        answer, idx = retriever.insert_citations(
+            answer,
+            [ck["content_ltks"] for ck in kbinfos["chunks"]],
+            [ck["vector"] for ck in kbinfos["chunks"]],
+            embd_mdl,
+            tkweight=0.7,
+            vtweight=0.3,
+        )
+        idx = set(idx)
+
+        only_images_request = isinstance(question, str) and ("只返回" in question and "图片" in question)
+
+        def has_image(ck) -> bool:
+            return bool(ck.get("image_id") or ck.get("img_id"))
+
+        def is_image_doc(ck) -> bool:
+            doc_type = ck.get("doc_type_kwd") or ck.get("doc_type") or ""
+            return str(doc_type).strip().lower() == "image"
+
+        def pick_image_idxs(max_n: int = 3, title_hint: str | None = None) -> list[int]:
+            matched: list[int] = []
+            fallback: list[int] = []
+
+            def get_content(ck) -> str:
+                v = ck.get("content_with_weight")
+                if isinstance(v, str) and v.strip():
+                    return v
+                v = ck.get("content")
+                if isinstance(v, str):
+                    return v
+                return ""
+
+            for i, ck in enumerate(kbinfos["chunks"]):
+                if is_image_doc(ck) and has_image(ck):
+                    if title_hint and title_hint in get_content(ck):
+                        matched.append(i)
+                    else:
+                        fallback.append(i)
+                if len(matched) >= max_n:
+                    break
+            if matched:
+                return matched[:max_n]
+            if fallback:
+                return fallback[:max_n]
+
+            any_imgs: list[int] = []
+            for i, ck in enumerate(kbinfos["chunks"]):
+                if has_image(ck):
+                    any_imgs.append(i)
+                if len(any_imgs) >= max_n:
+                    break
+            return any_imgs
+
+        if only_images_request:
+            title_hint = None
+            if isinstance(question, str):
+                q = question
+                if "只返回" in q:
+                    q = q.split("只返回", 1)[0]
+                q = q.split("，", 1)[0].split(",", 1)[0].strip()
+                if q:
+                    title_hint = q
+
+            image_idxs = pick_image_idxs(title_hint=title_hint)
+            if image_idxs:
+                answer = " ".join(f"[ID:{i}]" for i in image_idxs)
+                idx = set(image_idxs)
+            else:
+                idx = set([])
+        elif not idx:
+            image_idxs = pick_image_idxs()
+            if image_idxs:
+                suffix = " ".join(f"[ID:{i}]" for i in image_idxs)
+                answer = (answer.strip() + "\n\n" + suffix) if answer.strip() else suffix
+                idx.update(image_idxs)
+
         idx = set([kbinfos["chunks"][int(i)]["doc_id"] for i in idx])
         recall_docs = [d for d in kbinfos["doc_aggs"] if d["doc_id"] in idx]
         if not recall_docs:

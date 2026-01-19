@@ -5,6 +5,8 @@
     "build": "umi build",
     "build-storybook": "storybook build",
     "dev": "cross-env UMI_DEV_SERVER_COMPRESS=none umi dev",
+    "e2e:ui": "playwright test",
+    "e2e:ui:report": "playwright show-report",
     "postinstall": "umi setup",
     "lint": "umi lint --eslint-only",
     "prepare": "cd .. && husky web/.husky",
@@ -127,6 +129,7 @@
   },
   "devDependencies": {
     "@hookform/devtools": "^4.4.0",
+    "@playwright/test": "^1.50.0",
     "@react-dev-inspector/umi4-plugin": "^2.0.1",
     "@redux-devtools/extension": "^3.3.0",
     "@storybook/addon-docs": "^9.1.4",

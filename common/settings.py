@@ -126,9 +126,10 @@ STORAGE_IMPL_TYPE = os.getenv('STORAGE_IMPL', 'MINIO')
 STORAGE_IMPL = None
 
 def get_svr_queue_name(priority: int) -> str:
+    queue_base = os.environ.get("RAGFLOW_SVR_QUEUE_NAME") or SVR_QUEUE_NAME
     if priority == 0:
-        return SVR_QUEUE_NAME
-    return f"{SVR_QUEUE_NAME}_{priority}"
+        return queue_base
+    return f"{queue_base}_{priority}"
 
 def get_svr_queue_names():
     return [get_svr_queue_name(priority) for priority in [1, 0]]
@@ -196,7 +197,8 @@ def init_settings():
 
     global PARSERS
     PARSERS = llm_settings.get(
-        "parsers", "naive:General,qa:Q&A,resume:Resume,manual:Manual,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag"
+        "parsers",
+        "naive:General,qa:Q&A,resume:Resume,manual:Manual,outlined:Outlined,table:Table,paper:Paper,book:Book,laws:Laws,presentation:Presentation,picture:Picture,one:One,audio:Audio,email:Email,tag:Tag",
     )
 
     global CHAT_MDL, EMBEDDING_MDL, RERANK_MDL, ASR_MDL, IMAGE2TEXT_MDL
@@ -225,6 +227,12 @@ def init_settings():
     global HOST_IP, HOST_PORT
     HOST_IP = get_base_config(RAG_FLOW_SERVICE_NAME, {}).get("host", "127.0.0.1")
     HOST_PORT = get_base_config(RAG_FLOW_SERVICE_NAME, {}).get("http_port")
+    port_override = os.environ.get("RAGFLOW_HTTP_PORT") or os.environ.get("RAGFLOW_HOST_PORT")
+    if port_override:
+        try:
+            HOST_PORT = int(port_override)
+        except Exception:
+            logging.warning(f"Invalid RAGFLOW_HTTP_PORT/RAGFLOW_HOST_PORT={port_override!r}, ignore override.")
 
     global SECRET_KEY
     SECRET_KEY = _get_or_create_secret_key()
@@ -377,4 +385,3 @@ def _resolve_per_model_config(entry_dict, backup_factory, backup_api_key, backup
 def print_rag_settings():
     logging.info(f"MAX_CONTENT_LENGTH: {DOC_MAXIMUM_SIZE}")
     logging.info(f"MAX_FILE_COUNT_PER_USER: {int(os.environ.get('MAX_FILE_NUM_PER_USER', 0))}")
-
