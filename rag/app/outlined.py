@@ -680,12 +680,15 @@ def chunk(filename, binary=None, from_page=0, to_page=100000, lang="Chinese", ca
                 info = per_page[p]
                 if not info["top"]:
                     continue
+                ph = _page_height(p)
                 top = min(info["top"])
+                # chunk 跨页时，中间/末页通常从页顶继续排版，但 MinerU 可能只给出部分 bbox（如首尾行）。
+                # 对非首页的段落，把 top 扩展到页顶，避免高亮/预览只覆盖“收尾几行”。
+                if ph is not None and p != pages[0]:
+                    top = 0.0
                 left = min(info["left"]) if info["left"] else 0.0
                 right = max(info["right"]) if info["right"] else left + 300.0
                 bottom = max(info["bottom"]) if info["bottom"] else (top + 2.0)
-
-                ph = _page_height(p)
                 if p != pages[-1]:
                     if ph is not None:
                         bottom = ph
