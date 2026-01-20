@@ -13,6 +13,8 @@ OUTLINED_API_BASE_URL="http://127.0.0.1:9888"
 USER_SET_UI_BASE_URL="false"
 USER_SET_API_BASE_URL="false"
 USER_SET_OUTLINED_API_BASE_URL="false"
+XINFERENCE_BASE_URL="http://127.0.0.1:9997"
+USER_SET_XINFERENCE_BASE_URL="false"
 AUTO_START_UI="false"
 AUTO_START_BACKEND="false"
 AUTO_START_OUTLINED="false"
@@ -39,7 +41,7 @@ OUTLINED_API_PID=""
 usage() {
   cat <<'USAGE'
 用法：
-  bash scripts/run_ui_e2e.sh [--e2e=all|backend|frontend] [--no-exit[=true|false]] [--headless[=true|false]] [--dialog-id=ID] [--ui-base-url=URL] [--api-base-url=URL] [--outlined-api-base-url=URL] [--email=EMAIL] [--password=PASS] [--pdf-path=PATH] [--question=TEXT]
+  bash scripts/run_ui_e2e.sh [--e2e=all|backend|frontend] [--no-exit[=true|false]] [--headless[=true|false]] [--dialog-id=ID] [--ui-base-url=URL] [--api-base-url=URL] [--outlined-api-base-url=URL] [--xinference-base-url=URL] [--email=EMAIL] [--password=PASS] [--pdf-path=PATH] [--question=TEXT]
 
 示例（有头运行，方便看到效果）：
   bash scripts/run_ui_e2e.sh --headless=false
@@ -60,7 +62,7 @@ usage() {
   - 默认：--e2e=all（全流程：后端+前端）
   - 默认：--headless=false（有头）
   - 使用 --no-exit 会在前端用例结束后保持浏览器不退出，便于检查页面
-  - 需要本地服务已启动：MinerU(8886)、Xinference(9997)
+  - 需要本地服务已启动：MinerU(8886)、Xinference(9997，可通过 --xinference-base-url 覆盖)
   - Outlined 外部服务可手动启动（默认 9888），或在 --headless 模式由脚本自动启动
 USAGE
 }
@@ -100,6 +102,10 @@ for arg in "$@"; do
     --outlined-api-base-url=*)
       OUTLINED_API_BASE_URL="${arg#*=}"
       USER_SET_OUTLINED_API_BASE_URL="true"
+      ;;
+    --xinference-base-url=*)
+      XINFERENCE_BASE_URL="${arg#*=}"
+      USER_SET_XINFERENCE_BASE_URL="true"
       ;;
     --email=*)
       EMAIL="${arg#*=}"
@@ -357,6 +363,87 @@ PY
 )"
 }
 
+ensure_xinference_embedding() {
+  if [[ "$E2E_MODE" == "frontend" ]]; then
+    return 0
+  fi
+
+  local xinference_base="${XINFERENCE_BASE_URL%/}"
+  local models_url="${xinference_base}/v1/models"
+
+  echo "[后端] 检查 Xinference embedding（${models_url}）"
+  if ! curl -fsS --max-time 5 "$models_url" -o /tmp/xinference_models.json; then
+    echo "[后端] 无法访问 Xinference：$models_url" >&2
+    echo "[后端] 请确认 Xinference 已启动（默认端口 9997），或用 --xinference-base-url 指定" >&2
+    exit 1
+  fi
+
+  XINFERENCE_EMBD_MODEL="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+obj = json.load(open("/tmp/xinference_models.json"))
+data = obj.get("data") or []
+emb = [m for m in data if (m.get("model_type") or "").lower() == "embedding"]
+pref = next((m for m in emb if (m.get("id") or "") == "bge-m3"), None)
+m = pref or (emb[0] if emb else None)
+print((m.get("id") if m else "") or "")
+PY
+)"
+  if [[ -z "${XINFERENCE_EMBD_MODEL:-}" ]]; then
+    echo "[后端] Xinference /v1/models 未返回 embedding 模型，无法继续" >&2
+    exit 1
+  fi
+  export XINFERENCE_EMBD_MODEL
+
+  echo "[后端] 选用 embedding 模型：${XINFERENCE_EMBD_MODEL}@Xinference"
+
+  # 通过后端 API 写入租户 LLM 配置（确保 base_url 指向当前可用的 Xinference）
+  SET_XINFERENCE_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<PY
+import json
+payload = {"llm_factory": "Xinference", "api_key": "x", "base_url": "${xinference_base}"}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/llm/set_api_key" \
+    -d "$SET_XINFERENCE_PAYLOAD" > /tmp/ragflow_llm_set_xinference.json
+
+  PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+obj = json.load(open("/tmp/ragflow_llm_set_xinference.json"))
+code = int(obj.get("code") or 0)
+if code != 0:
+    raise SystemExit(obj.get("message") or "设置 Xinference LLM 配置失败")
+PY
+
+  # 设置租户默认 embedding（避免 kb/doc 默认 embd_id 为空导致绑定失败）
+  curl -s -H "Authorization: $AUTH" "$API_BASE_URL/v1/user/tenant_info" > /tmp/ragflow_tenant_info.json
+  TENANT_UPDATE_PAYLOAD="$(PYTHONPATH="$ROOT_DIR" uv run python - <<PY
+import json
+obj = json.load(open("/tmp/ragflow_tenant_info.json"))
+data = obj.get("data") or {}
+payload = {
+  "tenant_id": data.get("tenant_id") or "",
+  "llm_id": data.get("llm_id") or "",
+  "embd_id": "${XINFERENCE_EMBD_MODEL}@Xinference",
+  "asr_id": data.get("asr_id") or "",
+  "img2txt_id": data.get("img2txt_id") or "",
+}
+print(json.dumps(payload, ensure_ascii=False))
+PY
+)"
+  curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+    -X POST "$API_BASE_URL/v1/user/set_tenant_info" \
+    -d "$TENANT_UPDATE_PAYLOAD" > /tmp/ragflow_set_tenant_info.json
+
+  PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json
+obj = json.load(open("/tmp/ragflow_set_tenant_info.json"))
+code = int(obj.get("code") or 0)
+if code != 0:
+    raise SystemExit(obj.get("message") or "设置租户默认 embedding 失败")
+PY
+}
+
 ensure_frontend_deps() {
   echo "[前端] 检查依赖（web/）"
   if [[ ! -d "web/node_modules" ]]; then
@@ -417,6 +504,7 @@ start_ui_dev_server() {
 backend_e2e() {
   echo "[后端] e2e：登录、建库、上传、解析、创建聊天应用"
   api_login
+  ensure_xinference_embedding
 
   KB_NAME="e2e-mineru-ui-$(date +%Y%m%d-%H%M%S)"
   export KB_NAME
@@ -425,6 +513,7 @@ import json, os
 payload = {
   "name": os.environ["KB_NAME"],
   "language": "Chinese",
+  "embd_id": f'{os.environ.get("XINFERENCE_EMBD_MODEL", "bge-m3")}@Xinference',
   "parser_id": "outlined",
   "parser_config": {
     "layout_recognize": "mineru-from-env-1@MinerU",
