@@ -14,6 +14,10 @@ const API_BASE_URL = normalizeProxyTarget(
   process.env.RAGFLOW_API_BASE_URL || 'http://127.0.0.1:9380/',
 );
 
+const IS_E2E = ['1', 'true', 'yes', 'y', 'on'].includes(
+  (process.env.RAGFLOW_E2E || '').toLowerCase().trim(),
+);
+
 export default defineConfig({
   title: appName,
   outputPath: 'dist',
@@ -27,12 +31,12 @@ export default defineConfig({
   hash: true,
   favicons: ['/logo.svg'],
   headScripts: [{ src: '/iconfont.js', defer: true }],
-  clickToComponent: {},
+  clickToComponent: IS_E2E ? false : {},
   history: {
     type: 'browser',
   },
   plugins: [
-    '@react-dev-inspector/umi4-plugin',
+    ...(IS_E2E ? [] : ['@react-dev-inspector/umi4-plugin']),
     './plugins/ensureTailwindcssOutput',
     '@umijs/plugins/dist/tailwindcss',
   ],

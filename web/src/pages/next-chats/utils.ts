@@ -31,11 +31,12 @@ export const buildMessageItemReference = (
   conversation: { message: IMessage[]; reference: IReference[] },
   message: IMessage,
 ) => {
-  const assistantMessages = conversation.message
-    ?.filter(
-      (x) =>
-        x.role === MessageType.Assistant && !x.content.startsWith('**ERROR**:'), // Exclude error messages
-    )
+  const assistantMessages = (conversation.message ?? [])
+    .filter((x) => {
+      if (x.role !== MessageType.Assistant) return false;
+      const content = (x as { content?: unknown })?.content;
+      return typeof content === 'string' && !content.startsWith('**ERROR**:'); // Exclude error messages
+    })
     .slice(1);
   const referenceIndex = assistantMessages.findIndex(
     (x) => x.id === message.id,

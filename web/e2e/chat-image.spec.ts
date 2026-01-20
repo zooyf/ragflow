@@ -39,7 +39,7 @@ test.describe('聊天含图展示（UI e2e）', () => {
     });
 
     const textarea = page.locator('textarea.field-sizing-content').first();
-    await expect(textarea).toBeVisible({ timeout: 60_000 });
+    await expect(textarea).toBeVisible({ timeout: 180_000 });
 
     const twTranslateX = await page.evaluate(() =>
       getComputedStyle(document.documentElement)
@@ -60,6 +60,8 @@ test.describe('聊天含图展示（UI e2e）', () => {
     expect(w).toBeGreaterThan(h);
     expect(w).toBeGreaterThan(200);
     if (keepOpen) {
+      // eslint-disable-next-line no-console
+      console.log('[e2e] 已验证图片渲染，保持浏览器打开（按 Ctrl+C 退出脚本）');
       await page.waitForTimeout(24 * 60 * 60 * 1000);
     }
   });

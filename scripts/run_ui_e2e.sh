@@ -131,7 +131,7 @@ case "$E2E_MODE" in
   all|backend|frontend)
     ;;
   *)
-    echo "未知参数：--e2e=$E2E_MODE（仅支持 all/backend/frontend）" >&2
+    echo "未知参数：--e2e=${E2E_MODE}（仅支持 all/backend/frontend）" >&2
     usage >&2
     exit 2
     ;;
@@ -313,13 +313,12 @@ start_backend_service() {
     sleep 1
   done
 
-  echo "[后端] ragflow_server 启动超时（日志：$server_log）" >&2
+  echo "[后端] ragflow_server 启动超时（日志：${server_log}）" >&2
   tail -n 80 "$server_log" >&2 || true
   exit 1
 }
 
-api_login() {
-  start_backend_service
+api_login_only() {
   export PYTHONPATH="$ROOT_DIR"
 
   ENC_PASS="$(PYTHONPATH="$ROOT_DIR" uv run python -m api.utils.crypt "$PASSWORD" | head -n1)"
@@ -363,6 +362,11 @@ PY
 )"
 }
 
+api_login() {
+  start_backend_service
+  api_login_only
+}
+
 ensure_xinference_embedding() {
   if [[ "$E2E_MODE" == "frontend" ]]; then
     return 0
@@ -370,6 +374,7 @@ ensure_xinference_embedding() {
 
   local xinference_base="${XINFERENCE_BASE_URL%/}"
   local models_url="${xinference_base}/v1/models"
+  local embeddings_url="${xinference_base}/v1/embeddings"
 
   echo "[后端] 检查 Xinference embedding（${models_url}）"
   if ! curl -fsS --max-time 5 "$models_url" -o /tmp/xinference_models.json; then
@@ -442,6 +447,61 @@ code = int(obj.get("code") or 0)
 if code != 0:
     raise SystemExit(obj.get("message") or "设置租户默认 embedding 失败")
 PY
+
+  # 预热 embedding：避免模型尚未加载时 /v1/embeddings 长时间 503，导致解析阶段卡住并最终超时
+  echo "[后端] 预热 Xinference embedding（${XINFERENCE_EMBD_MODEL}@Xinference）"
+  local warmup_max_wait="${XINFERENCE_EMBED_MAX_WAIT_SECONDS:-600}"
+  if ! [[ "$warmup_max_wait" =~ ^[0-9]+$ ]]; then
+    warmup_max_wait="600"
+  fi
+  local warmup_start_ts
+  warmup_start_ts="$(date +%s)"
+  local warmup_attempt=0
+  while true; do
+    warmup_attempt=$((warmup_attempt + 1))
+    WARMUP_PAYLOAD="{\"model\":\"${XINFERENCE_EMBD_MODEL}\",\"input\":[\"ok\"]}"
+
+    http_code="$(
+      curl -sS -o /tmp/xinference_embed_warmup.json -w "%{http_code}" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer x" \
+        -X POST "$embeddings_url" \
+        -d "$WARMUP_PAYLOAD" || true
+    )"
+
+    if [[ "$http_code" == "200" ]]; then
+      if PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
+import json, sys
+obj = json.load(open("/tmp/xinference_embed_warmup.json"))
+data = obj.get("data") or []
+if not isinstance(data, list) or not data:
+    sys.exit(1)
+emb = (data[0] or {}).get("embedding")
+if not isinstance(emb, list) or not emb:
+    sys.exit(1)
+print(f"[后端] Xinference embedding 维度：{len(emb)}")
+PY
+      then
+        echo "[后端] Xinference embedding 已就绪"
+        break
+      fi
+    fi
+
+    now_ts="$(date +%s)"
+    elapsed="$((now_ts - warmup_start_ts))"
+    if [[ "$elapsed" -ge "$warmup_max_wait" ]]; then
+      echo "[后端] 预热 Xinference embedding 超时（${warmup_max_wait}s），最后一次 http=${http_code}，响应如下：" >&2
+      cat /tmp/xinference_embed_warmup.json >&2 || true
+      exit 1
+    fi
+
+    delay="$warmup_attempt"
+    if [[ "$delay" -gt 10 ]]; then
+      delay="10"
+    fi
+    echo "[后端] Xinference embedding 尚未就绪（http=${http_code:-}），${delay}s 后重试（${elapsed}/${warmup_max_wait}s）"
+    sleep "$delay"
+  done
 }
 
 ensure_frontend_deps() {
@@ -474,7 +534,7 @@ start_ui_dev_server() {
 
   echo "[前端] 启动 dev server：$UI_BASE_URL"
   # 不使用 nohup：否则 stdin 会被重定向为 /dev/null，Tailwind 的 --watch 会因 stdin 结束而立刻退出，导致样式丢失（页面看起来“空白/错乱”）
-  (cd web && RAGFLOW_API_BASE_URL="$api_target" npm run dev >"$ui_log" 2>&1 & echo $! > /tmp/ragflow_ui_dev.pid)
+  (cd web && RAGFLOW_API_BASE_URL="$api_target" RAGFLOW_E2E=1 npm run dev >"$ui_log" 2>&1 & echo $! > /tmp/ragflow_ui_dev.pid)
   UI_DEV_PID="$(cat /tmp/ragflow_ui_dev.pid)"
   trap cleanup EXIT
 
@@ -491,7 +551,35 @@ start_ui_dev_server() {
     # AUTO_START_UI=true 时，确保等待的是“本次启动的 dev server”，避免误用已在运行的实例（其 proxy 目标可能不同）。
     if [[ -n "$detected_url" ]] && curl -fsS --max-time 2 "$UI_BASE_URL" >/dev/null 2>&1; then
       echo "[前端] dev server 已就绪（pid=${UI_DEV_PID}，日志：${ui_log}）"
-      return 0
+
+      # Umi + MFSU 在首次/缓存失效时会返回 “Bundling...” 页面；此时直接跑 Playwright 容易超时。
+      # 这里等待直到首页不再是 Bundling 页面（或超时），再继续跑前端 e2e。
+      local ui_ready_max_wait="${UI_READY_MAX_WAIT_SECONDS:-600}"
+      if ! [[ "$ui_ready_max_wait" =~ ^[0-9]+$ ]]; then
+        ui_ready_max_wait="600"
+      fi
+      local ui_ready_start_ts
+      ui_ready_start_ts="$(date +%s)"
+      while true; do
+        if curl -fsS --max-time 2 "$UI_BASE_URL" -o /tmp/ragflow_ui_ready.html >/dev/null 2>&1; then
+          if rg -a -q "Bundling\\.\\.\\.|Umi with MFSU" /tmp/ragflow_ui_ready.html; then
+            : # still bundling
+          else
+            echo "[前端] dev server 页面已就绪（非 Bundling 状态）"
+            return 0
+          fi
+        fi
+
+        local now_ts elapsed
+        now_ts="$(date +%s)"
+        elapsed="$((now_ts - ui_ready_start_ts))"
+        if [[ "$elapsed" -ge "$ui_ready_max_wait" ]]; then
+          echo "[前端] dev server 页面长期处于 Bundling 状态（>${ui_ready_max_wait}s），可能是 MFSU 缓存失效或构建过慢" >&2
+          echo "[前端] 可尝试：删除 web/src/.umi 与 web/node_modules/.cache 后重试" >&2
+          return 1
+        fi
+        sleep 2
+      done
     fi
     sleep 1
   done
@@ -565,14 +653,39 @@ PY
   echo "[后端] 等待解析完成（可能需要几分钟）..."
   export KB_ID
   local parse_done="0"
-  for i in $(seq 1 80); do
-    curl -s -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
+  local relogin_times="0"
+  local invalid_json_times="0"
+  local request_fail_times="0"
+  local poll_interval_seconds="${E2E_PARSE_POLL_INTERVAL_SECONDS:-5}"
+  local max_rounds="${E2E_PARSE_MAX_ROUNDS:-180}"
+  for i in $(seq 1 "$max_rounds"); do
+    if ! curl -sS --max-time 10 -H "Authorization: $AUTH" -H 'Content-Type: application/json' \
       -X POST "$API_BASE_URL/v1/document/list?kb_id=$KB_ID" \
-      -d '{}' > /tmp/ragflow_doc_list.json
+      -d '{}' > /tmp/ragflow_doc_list.json; then
+      request_fail_times=$((request_fail_times + 1))
+      if [[ "$request_fail_times" -gt 3 ]]; then
+        echo "[后端] document/list 连续请求失败（超过 3 次），退出" >&2
+        exit 1
+      fi
+      echo "[后端] document/list 请求失败，${poll_interval_seconds}s 后重试（${request_fail_times}/3）" >&2
+      sleep "$poll_interval_seconds"
+      continue
+    fi
+    request_fail_times="0"
 
     RES="$(PYTHONPATH="$ROOT_DIR" uv run python - <<'PY'
 import json, os
-obj = json.load(open("/tmp/ragflow_doc_list.json"))
+from json import JSONDecodeError
+try:
+  obj = json.load(open("/tmp/ragflow_doc_list.json"))
+except JSONDecodeError:
+  print("ERROR invalid_json")
+  raise SystemExit(0)
+code = int(obj.get("code") or 0)
+if code != 0:
+  msg = obj.get("message") or ""
+  print(f"ERROR code={code} message={msg}")
+  raise SystemExit(0)
 data = obj.get("data")
 if isinstance(data, dict):
   items = data.get("docs") or []
@@ -587,15 +700,51 @@ else:
 PY
 )"
     echo "[$i] $RES"
+    if echo "$RES" | rg -q '^ERROR invalid_json\\b'; then
+      invalid_json_times=$((invalid_json_times + 1))
+      if [[ "$invalid_json_times" -gt 3 ]]; then
+        echo "[后端] document/list 连续返回非 JSON（超过 3 次），退出" >&2
+        cat /tmp/ragflow_doc_list.json >&2 || true
+        exit 1
+      fi
+      echo "[后端] document/list 返回非 JSON，${poll_interval_seconds}s 后重试（${invalid_json_times}/3）" >&2
+      cat /tmp/ragflow_doc_list.json >&2 || true
+      sleep "$poll_interval_seconds"
+      continue
+    fi
+    invalid_json_times="0"
+    if echo "$RES" | rg -q '^ERROR code=401\\b'; then
+      relogin_times=$((relogin_times + 1))
+      if [[ "$relogin_times" -gt 3 ]]; then
+        echo "[后端] document/list 连续返回 401（超过 3 次），退出" >&2
+        cat /tmp/ragflow_doc_list.json >&2 || true
+        exit 1
+      fi
+      echo "[后端] document/list 返回 401，尝试重新登录刷新 Authorization（${relogin_times}/3）"
+      api_login_only
+      continue
+    fi
+    relogin_times="0"
+    if echo "$RES" | rg -q '^ERROR\\b'; then
+      echo "[后端] document/list 返回错误：$RES" >&2
+      cat /tmp/ragflow_doc_list.json >&2 || true
+      exit 1
+    fi
     if echo "$RES" | rg -q 'run=3'; then
       parse_done="1"
       break
     fi
-    echo "$RES" | rg -q 'run=4' && { echo "解析失败" >&2; exit 1; }
-    sleep 5
+    if echo "$RES" | rg -q 'run=4'; then
+      echo "解析失败" >&2
+      cat /tmp/ragflow_doc_list.json >&2 || true
+      echo "提示：可查看 task_executor 日志是否存在 Xinference 503（logs/task_executor_$(url_port "$API_BASE_URL").log）" >&2
+      exit 1
+    fi
+    sleep "$poll_interval_seconds"
   done
   if [[ "$parse_done" != "1" ]]; then
-    echo "解析超时：80 轮轮询仍未完成（doc_id=$DOC_ID kb_id=$KB_ID）" >&2
+    echo "解析超时：${max_rounds} 轮轮询仍未完成（doc_id=${DOC_ID:-} kb_id=${KB_ID:-}）" >&2
+    echo "提示：可查看 task_executor 日志是否存在 Xinference 503（logs/task_executor_$(url_port "$API_BASE_URL").log）" >&2
     exit 1
   fi
 
@@ -1128,6 +1277,7 @@ frontend_e2e() {
 
   echo "[前端] 运行 Playwright UI e2e (HEADLESS=${HEADLESS})"
   export UI_BASE_URL
+  export RAGFLOW_E2E=1
   export E2E_HEADLESS="$HEADLESS"
   export E2E_EMAIL="$EMAIL"
   export E2E_PASSWORD="$PASSWORD"
@@ -1191,7 +1341,7 @@ if is_true "$NO_EXIT"; then
       echo "- 可手动打开：$UI_BASE_URL/next-chat/$DIALOG_ID"
     else
       echo "- 前端未由脚本自动启动（或不可访问），当前 UI_BASE_URL=$UI_BASE_URL"
-      echo "  如需手动查看：请启动前端并代理到 API_BASE_URL=$API_BASE_URL，然后打开 /next-chat/$DIALOG_ID"
+      echo "  如需手动查看：请启动前端并代理到 API_BASE_URL=${API_BASE_URL}，然后打开 /next-chat/$DIALOG_ID"
     fi
     echo "- 登录账号：$EMAIL"
   fi

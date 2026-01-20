@@ -54,6 +54,7 @@ from peewee import DoesNotExist
 from common.constants import LLMType, ParserType, PipelineTaskType
 from api.db.services.document_service import DocumentService
 from api.db.services.llm_service import LLMBundle
+from api.db.services.tenant_llm_service import TenantLLMService
 from api.db.services.task_service import TaskService, has_canceled, CANVAS_DEBUG_DOC_ID, GRAPH_RAPTOR_FAKE_DOC_ID
 from api.db.services.file2document_service import File2DocumentService
 from common.versions import get_ragflow_version
@@ -936,8 +937,35 @@ async def do_handle_task(task):
     try:
         # bind embedding model
         embedding_model = LLMBundle(task_tenant_id, LLMType.EMBEDDING, llm_name=task_embedding_id, lang=task_language)
-        vts, _ = embedding_model.encode(["ok"])
-        vector_size = len(vts[0])
+
+        # Xinference 在模型冷启动/重载时，/v1/embeddings 可能长时间 503。
+        # 这里优先走 /v1/models 取 dimensions，避免在“绑 embedding”阶段直接失败。
+        vector_size = None
+        try:
+            model_cfg = TenantLLMService.get_model_config(task_tenant_id, LLMType.EMBEDDING, task_embedding_id)
+            if (model_cfg or {}).get("llm_factory") == "Xinference":
+                base = (model_cfg or {}).get("api_base") or ""
+                model_id = (model_cfg or {}).get("llm_name") or ""
+                base = base.rstrip("/")
+                if base.endswith("/v1"):
+                    base = base[:-3]
+                if base and model_id:
+                    import urllib.request
+
+                    with urllib.request.urlopen(f"{base}/v1/models", timeout=5) as resp:
+                        if getattr(resp, "status", 200) == 200:
+                            obj = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+                            data = obj.get("data") or []
+                            m = next((x for x in data if (x.get("id") or "") == model_id), None)
+                            dim = (m or {}).get("dimensions") or (m or {}).get("dimension")
+                            if isinstance(dim, int) and dim > 0:
+                                vector_size = dim
+        except Exception:
+            vector_size = None
+
+        if not vector_size:
+            vts, _ = embedding_model.encode(["ok"])
+            vector_size = len(vts[0])
     except Exception as e:
         error_message = f'Fail to bind embedding model: {str(e)}'
         progress_callback(-1, msg=error_message)
