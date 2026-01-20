@@ -1,6 +1,9 @@
 import { currentReg } from '@/utils/chat';
 
-export const extractNumbersFromMessageContent = (content: string) => {
+export const extractNumbersFromMessageContent = (content: unknown) => {
+  if (typeof content !== 'string' || content.length === 0) {
+    return [];
+  }
   const matches = content.match(currentReg);
   if (matches) {
     const list = matches

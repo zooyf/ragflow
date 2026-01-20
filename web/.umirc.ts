@@ -18,7 +18,10 @@ const IS_E2E = ['1', 'true', 'yes', 'y', 'on'].includes(
   (process.env.RAGFLOW_E2E || '').toLowerCase().trim(),
 );
 
+const E2E_CONFIG = IS_E2E ? { mfsu: false } : {};
+
 export default defineConfig({
+  ...E2E_CONFIG,
   title: appName,
   outputPath: 'dist',
   alias: { '@parent': path.resolve(__dirname, '../') },
