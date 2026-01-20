@@ -200,7 +200,7 @@ export default function DatasetSettings() {
   const parseType = useWatch({
     control: form.control,
     name: 'parseType',
-    defaultValue: knowledgeDetails.pipeline_id ? 2 : 1,
+    defaultValue: knowledgeDetails?.pipeline_id ? 2 : 1,
   });
   const selectedTag = useWatch({
     name: 'parser_id',
@@ -253,10 +253,10 @@ export default function DatasetSettings() {
         title={t('knowledgeDetails.configuration')}
         description={t('knowledgeConfiguration.titleDescription')}
       ></TopTitle>
-      <div className="flex gap-14 flex-1 min-h-0">
+      <div className="flex flex-col gap-6 flex-1 min-h-0 lg:flex-row lg:gap-14">
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6 ">
-            <div className="w-[768px] h-[calc(100vh-240px)] pr-1 overflow-y-auto scrollbar-auto">
+            <div className="w-full max-w-[768px] h-auto lg:h-[calc(100vh-240px)] pr-1 overflow-y-auto scrollbar-auto">
               <MainContainer className="text-text-secondary">
                 <div className="text-base font-medium text-text-primary">
                   {t('knowledgeConfiguration.baseInfo')}
@@ -312,7 +312,7 @@ export default function DatasetSettings() {
                 ></RaptorFormFields>
               </MainContainer>
             </div>
-            <div className="text-right items-center flex justify-end gap-3 w-[768px]">
+            <div className="flex flex-col gap-3 w-full max-w-[768px] text-right sm:flex-row sm:items-center sm:justify-end">
               <Button
                 type="reset"
                 className="bg-transparent text-color-white hover:bg-transparent border-gray-500 border-[1px]"

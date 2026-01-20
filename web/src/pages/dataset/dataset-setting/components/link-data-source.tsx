@@ -45,6 +45,9 @@ const DataSourceItem = (props: DataSourceItemProps) => {
   const { t } = useTranslation();
   const { id, name, icon, source, auto_parse, unbindFunc, handleAutoParse } =
     props;
+  const sourceInfo = dataSourceInfo[source as keyof typeof dataSourceInfo];
+  const sourceName = sourceInfo?.name ?? source;
+  const sourceIcon = icon || sourceInfo?.icon;
 
   const { navigateToDataSourceDetail } = useNavigatePage();
   const { handleRebuild } = useDataSourceRebuild();
@@ -55,10 +58,8 @@ const DataSourceItem = (props: DataSourceItemProps) => {
   return (
     <div className="flex items-center justify-between gap-1 px-2 h-10 rounded-md border group hover:bg-bg-card">
       <div className="flex items-center gap-1">
-        <div className="w-6 h-6 flex-shrink-0">{icon}</div>
-        <div className="text-base text-text-primary">
-          {dataSourceInfo[source].name}
-        </div>
+        <div className="w-6 h-6 flex-shrink-0">{sourceIcon}</div>
+        <div className="text-base text-text-primary">{sourceName}</div>
         <div>{name}</div>
       </div>
       <div className="flex items-center ">
@@ -153,7 +154,7 @@ const LinkDataSource = (props: ILinkDataSourceProps) => {
       });
     }
     return [];
-  }, [data]);
+  }, [data, dataSourceInfo]);
 
   const openLinkModalFunc = (open: boolean, data?: IDataSourceNodeProps) => {
     console.log('open', open, data);

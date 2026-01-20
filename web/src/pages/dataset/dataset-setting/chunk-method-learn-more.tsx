@@ -9,7 +9,7 @@ export default ({ parserId }: { parserId: string }) => {
   const [visible, setVisible] = useState(false);
 
   return (
-    <div className={cn('hidden flex-1', 'flex flex-col')}>
+    <div className={cn('hidden flex-1 flex-col lg:flex')}>
       <div>
         <Button
           variant="outline"

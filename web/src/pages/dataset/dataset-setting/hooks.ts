@@ -40,17 +40,44 @@ export const useFetchKnowledgeConfigurationOnMount = (
   const { data: knowledgeDetails } = useFetchKnowledgeBaseConfiguration();
 
   useEffect(() => {
+    if (!knowledgeDetails) {
+      return;
+    }
+
+    const defaultParserConfig = form.formState?.defaultValues?.parser_config ?? {};
+    let parsedParserConfig: Record<string, any> = {};
+    const rawParserConfig = (knowledgeDetails as { parser_config?: unknown })
+      .parser_config;
+    if (rawParserConfig && typeof rawParserConfig === 'object') {
+      parsedParserConfig = rawParserConfig as Record<string, any>;
+    } else if (typeof rawParserConfig === 'string') {
+      try {
+        parsedParserConfig = JSON.parse(rawParserConfig) as Record<string, any>;
+      } catch {
+        parsedParserConfig = {};
+      }
+    }
+    const raptorConfig =
+      parsedParserConfig.raptor && typeof parsedParserConfig.raptor === 'object'
+        ? parsedParserConfig.raptor
+        : {};
+    const graphragConfig =
+      parsedParserConfig.graphrag &&
+      typeof parsedParserConfig.graphrag === 'object'
+        ? parsedParserConfig.graphrag
+        : {};
+
     const parser_config = {
-      ...form.formState?.defaultValues?.parser_config,
-      ...knowledgeDetails.parser_config,
+      ...defaultParserConfig,
+      ...parsedParserConfig,
       raptor: {
-        ...form.formState?.defaultValues?.parser_config?.raptor,
-        ...knowledgeDetails.parser_config?.raptor,
+        ...defaultParserConfig?.raptor,
+        ...raptorConfig,
         use_raptor: true,
       },
       graphrag: {
-        ...form.formState?.defaultValues?.parser_config?.graphrag,
-        ...knowledgeDetails.parser_config?.graphrag,
+        ...defaultParserConfig?.graphrag,
+        ...graphragConfig,
         use_graphrag: true,
       },
     };
