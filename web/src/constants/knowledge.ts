@@ -81,6 +81,7 @@ export enum DocumentParserType {
   Qa = 'qa',
   Resume = 'resume',
   Manual = 'manual',
+  Outlined = 'outlined',
   Table = 'table',
   Paper = 'paper',
   Book = 'book',

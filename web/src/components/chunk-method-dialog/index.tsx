@@ -79,6 +79,21 @@ const hidePagesChunkMethods = [
   DocumentParserType.KnowledgeGraph,
 ];
 
+const isMinerUValue = (value?: string) => {
+  if (!value) {
+    return false;
+  }
+  const lowered = value.toLowerCase();
+  return lowered === 'mineru' || lowered.endsWith('@mineru');
+};
+
+const mineruOptionFilter = (value: string) => {
+  const lowered = value.toLowerCase();
+  return lowered === 'mineru' || lowered.endsWith('@mineru');
+};
+
+const mineruOnlyOptions = [{ label: 'MinerU', value: 'MinerU' }];
+
 export function ChunkMethodDialog({
   hideModal,
   onOk,
@@ -188,6 +203,7 @@ export function ChunkMethodDialog({
     name: 'parser_id',
     control: form.control,
   });
+  const isOutlined = selectedTag === DocumentParserType.Outlined;
   const isMineruSelected =
     selectedTag?.toLowerCase().includes('mineru') ||
     layoutRecognize?.toLowerCase?.()?.includes('mineru');
@@ -209,7 +225,12 @@ export function ChunkMethodDialog({
 
   const showMaxTokenNumber =
     selectedTag === DocumentParserType.Naive ||
-    selectedTag === DocumentParserType.KnowledgeGraph;
+    selectedTag === DocumentParserType.KnowledgeGraph ||
+    selectedTag === DocumentParserType.Outlined;
+
+  const showImageContextWindow =
+    selectedTag === DocumentParserType.Naive ||
+    selectedTag === DocumentParserType.Outlined;
 
   const showEntityTypes = selectedTag === DocumentParserType.KnowledgeGraph;
 
@@ -217,6 +238,12 @@ export function ChunkMethodDialog({
     selectedTag === DocumentParserType.Naive && documentExtension === 'xlsx';
 
   const showAutoKeywords = useShowAutoKeywords();
+
+  useEffect(() => {
+    if (isOutlined && !isMinerUValue(layoutRecognize)) {
+      form.setValue('parser_config.layout_recognize', 'MinerU');
+    }
+  }, [form, isOutlined, layoutRecognize]);
 
   async function onSubmit(data: z.infer<typeof FormSchema>) {
     console.log('🚀 ~ onSubmit ~ data:', data);
@@ -365,7 +392,15 @@ export function ChunkMethodDialog({
                 >
                   {showOne && (
                     <>
-                      <LayoutRecognizeFormField showMineruOptions={false} />
+                      <LayoutRecognizeFormField
+                        showMineruOptions={false}
+                        optionFilter={
+                          isOutlined ? mineruOptionFilter : undefined
+                        }
+                        optionsWithoutLLM={
+                          isOutlined ? mineruOnlyOptions : undefined
+                        }
+                      />
                       {isMineruSelected && <MinerUOptionsFormField />}
                     </>
                   )}
@@ -392,11 +427,9 @@ export function ChunkMethodDialog({
                   className="space-y-3"
                 >
                   {selectedTag === DocumentParserType.Naive && (
-                    <>
-                      <EnableTocToggle />
-                      <ImageContextWindow />
-                    </>
+                    <EnableTocToggle />
                   )}
+                  {showImageContextWindow && <ImageContextWindow />}
                   {showAutoKeywords(selectedTag) && (
                     <>
                       <AutoMetadata

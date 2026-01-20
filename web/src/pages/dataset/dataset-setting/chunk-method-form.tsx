@@ -10,6 +10,7 @@ import { LawsConfiguration } from './configuration/laws';
 import { ManualConfiguration } from './configuration/manual';
 import { NaiveConfiguration } from './configuration/naive';
 import { OneConfiguration } from './configuration/one';
+import { OutlinedConfiguration } from './configuration/outlined';
 import { PaperConfiguration } from './configuration/paper';
 import { PictureConfiguration } from './configuration/picture';
 import { PresentationConfiguration } from './configuration/presentation';
@@ -23,6 +24,7 @@ const ConfigurationComponentMap = {
   [DocumentParserType.Qa]: QAConfiguration,
   [DocumentParserType.Resume]: ResumeConfiguration,
   [DocumentParserType.Manual]: ManualConfiguration,
+  [DocumentParserType.Outlined]: OutlinedConfiguration,
   [DocumentParserType.Table]: TableConfiguration,
   [DocumentParserType.Paper]: PaperConfiguration,
   [DocumentParserType.Book]: BookConfiguration,

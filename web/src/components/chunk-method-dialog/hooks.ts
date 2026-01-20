@@ -8,6 +8,7 @@ const ParserListMap = new Map([
       'naive',
       'resume',
       'manual',
+      'outlined',
       'paper',
       'book',
       'laws',

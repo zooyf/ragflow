@@ -44,7 +44,8 @@ export const useFetchKnowledgeConfigurationOnMount = (
       return;
     }
 
-    const defaultParserConfig = form.formState?.defaultValues?.parser_config ?? {};
+    const defaultParserConfig =
+      form.formState?.defaultValues?.parser_config ?? {};
     let parsedParserConfig: Record<string, any> = {};
     const rawParserConfig = (knowledgeDetails as { parser_config?: unknown })
       .parser_config;
@@ -66,10 +67,16 @@ export const useFetchKnowledgeConfigurationOnMount = (
       typeof parsedParserConfig.graphrag === 'object'
         ? parsedParserConfig.graphrag
         : {};
+    const imageTableContextWindow =
+      parsedParserConfig.image_table_context_window ??
+      parsedParserConfig.image_context_size ??
+      parsedParserConfig.table_context_size ??
+      defaultParserConfig.image_table_context_window;
 
     const parser_config = {
       ...defaultParserConfig,
       ...parsedParserConfig,
+      image_table_context_window: imageTableContextWindow,
       raptor: {
         ...defaultParserConfig?.raptor,
         ...raptorConfig,

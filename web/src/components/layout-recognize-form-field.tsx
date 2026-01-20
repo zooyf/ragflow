@@ -6,7 +6,10 @@ import { camelCase } from 'lodash';
 import { ReactNode, useMemo } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { MinerUOptionsFormField } from './mineru-options-form-field';
-import { SelectWithSearch } from './originui/select-with-search';
+import {
+  SelectWithSearch,
+  SelectWithSearchFlagOptionType,
+} from './originui/select-with-search';
 import {
   FormControl,
   FormField,
@@ -28,12 +31,14 @@ export function LayoutRecognizeFormField({
   optionsWithoutLLM,
   label,
   showMineruOptions = true,
+  optionFilter,
 }: {
   name?: string;
   horizontal?: boolean;
   optionsWithoutLLM?: { value: string; label: string }[];
   label?: ReactNode;
   showMineruOptions?: boolean;
+  optionFilter?: (value: string) => boolean;
 }) {
   const form = useFormContext();
 
@@ -73,8 +78,28 @@ export function LayoutRecognizeFormField({
       };
     });
 
-    return [...list, ...image2TextList];
-  }, [allOptions, optionsWithoutLLM, t]);
+    const combined = [...list, ...image2TextList];
+
+    if (!optionFilter) {
+      return combined;
+    }
+
+    return combined.reduce<SelectWithSearchFlagOptionType[]>((acc, item) => {
+      if (item.options) {
+        const nextOptions = item.options.filter((opt) =>
+          optionFilter(opt.value),
+        );
+        if (nextOptions.length > 0) {
+          acc.push({ ...item, options: nextOptions });
+        }
+        return acc;
+      }
+      if (item.value && optionFilter(item.value)) {
+        acc.push(item);
+      }
+      return acc;
+    }, []);
+  }, [allOptions, optionFilter, optionsWithoutLLM, t]);
 
   return (
     <FormField
