@@ -7,6 +7,7 @@ cd "$ROOT_DIR"
 HEADLESS="false"
 E2E_MODE="all" # all|backend|frontend
 NO_EXIT="false"
+DO_PARSE="false"
 UI_BASE_URL="http://127.0.0.1:8000"
 API_BASE_URL="http://127.0.0.1:9380"
 OUTLINED_API_BASE_URL="http://127.0.0.1:9888"
@@ -41,29 +42,30 @@ OUTLINED_API_PID=""
 usage() {
   cat <<'USAGE'
 用法：
-  bash scripts/run_ui_e2e.sh [--e2e=all|backend|frontend] [--no-exit[=true|false]] [--headless[=true|false]] [--dialog-id=ID] [--ui-base-url=URL] [--api-base-url=URL] [--outlined-api-base-url=URL] [--xinference-base-url=URL] [--email=EMAIL] [--password=PASS] [--pdf-path=PATH] [--question=TEXT]
+  bash scripts/run_ui_e2e.sh [--e2e=all|backend|frontend] [--parse[=true|false]] [--no-exit[=true|false]] [--headless[=true|false]] [--dialog-id=ID] [--ui-base-url=URL] [--api-base-url=URL] [--outlined-api-base-url=URL] [--xinference-base-url=URL] [--email=EMAIL] [--password=PASS] [--pdf-path=PATH] [--question=TEXT]
 
-示例（有头运行，方便看到效果）：
-  bash scripts/run_ui_e2e.sh --headless=false
+示例（全流程：后端解析 + 前端 UI e2e）：
+  bash scripts/run_ui_e2e.sh --parse --headless=false
 
 示例（无头运行）：
-  bash scripts/run_ui_e2e.sh --headless
+  bash scripts/run_ui_e2e.sh --parse --headless
 
 示例（只跑后端 e2e）：
-  bash scripts/run_ui_e2e.sh --e2e=backend
+  bash scripts/run_ui_e2e.sh --parse --e2e=backend
 
-示例（只跑前端 UI e2e，需要已有 dialog id）：
+示例（不跑解析，只跑前端 UI e2e，需要已有 dialog id）：
   bash scripts/run_ui_e2e.sh --e2e=frontend --dialog-id=<DIALOG_ID>
 
 示例（跑完不自动退出，方便手动打开页面查看）：
-  bash scripts/run_ui_e2e.sh --no-exit --headless=false
+  bash scripts/run_ui_e2e.sh --parse --no-exit --headless=false
 
 说明：
   - 默认：--e2e=all（全流程：后端+前端）
+  - 默认：--parse=false（不做“上传 PDF + 解析 + 校验”）
   - 默认：--headless=false（有头）
   - 使用 --no-exit 会在前端用例结束后保持浏览器不退出，便于检查页面
-  - 需要本地服务已启动：MinerU(8886)、Xinference(9997，可通过 --xinference-base-url 覆盖)
-  - Outlined 外部服务可手动启动（默认 9888），或在 --headless 模式由脚本自动启动
+  - 仅在开启 --parse 时需要本地服务：MinerU(8886)、Xinference(9997，可通过 --xinference-base-url 覆盖)
+  - 仅在开启 --parse 时需要 Outlined API 服务（默认 9888），或在 --headless 模式由脚本自动启动
 USAGE
 }
 
@@ -75,6 +77,12 @@ for arg in "$@"; do
       ;;
     --e2e=*)
       E2E_MODE="${arg#*=}"
+      ;;
+    --parse)
+      DO_PARSE="true"
+      ;;
+    --parse=*)
+      DO_PARSE="${arg#*=}"
       ;;
     --headless)
       HEADLESS="true"
@@ -159,7 +167,7 @@ if [[ "$E2E_MODE" != "backend" ]]; then
   need_cmd npm
 fi
 
-if [[ "$E2E_MODE" != "frontend" && ! -f "$PDF_PATH" ]]; then
+if is_true "$DO_PARSE" && [[ "$E2E_MODE" != "frontend" && ! -f "$PDF_PATH" ]]; then
   echo "PDF 不存在：$PDF_PATH" >&2
   exit 1
 fi
@@ -217,6 +225,11 @@ maybe_isolate_ports_for_headless() {
     AUTO_START_UI="true"
   fi
 
+  # 未开启 --parse 时：默认复用外部后端与 dialog_id，不自动启动后端/Outlined，也不做端口隔离
+  if ! is_true "$DO_PARSE"; then
+    return 0
+  fi
+
   # frontend-only 模式需要复用外部 dialog_id，所以不自动起一套新后端
   if [[ "$E2E_MODE" != "frontend" ]] && ! is_true "$USER_SET_API_BASE_URL"; then
     local api_port
@@ -234,6 +247,10 @@ maybe_isolate_ports_for_headless() {
 }
 
 start_outlined_api_service() {
+  if ! is_true "$DO_PARSE"; then
+    return 0
+  fi
+
   if [[ "$E2E_MODE" == "frontend" ]]; then
     return 0
   fi
@@ -595,6 +612,12 @@ start_ui_dev_server() {
 }
 
 backend_e2e() {
+  if ! is_true "$DO_PARSE"; then
+    echo "[后端] e2e：未开启 --parse，跳过“上传 PDF + 解析 + 校验”，仅执行登录校验"
+    api_login
+    return 0
+  fi
+
   echo "[后端] e2e：登录、建库、上传、解析、创建聊天应用"
   api_login
   ensure_xinference_embedding
