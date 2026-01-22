@@ -1,4 +1,4 @@
-import { LlmModelType } from '@/constants/knowledge';
+import { DocumentParserType, LlmModelType } from '@/constants/knowledge';
 import { useSetModalState } from '@/hooks/common-hooks';
 
 import { useFetchKnowledgeBaseConfiguration } from '@/hooks/use-knowledge-request';
@@ -19,7 +19,31 @@ const HiddenFields = ['email', 'picture', 'audio'];
 export function useSelectChunkMethodList() {
   const parserList = useSelectParserList();
 
-  return parserList.filter((x) => !HiddenFields.some((y) => y === x.value));
+  const filtered = parserList.filter(
+    (x) => !HiddenFields.some((y) => y === x.value),
+  );
+
+  if (filtered.some((x) => x.value === DocumentParserType.Outlined)) {
+    return filtered;
+  }
+
+  const outlinedOption = {
+    value: DocumentParserType.Outlined,
+    label: 'Outlined',
+  };
+
+  const insertAfterManual = filtered.findIndex(
+    (x) => x.value === DocumentParserType.Manual,
+  );
+  if (insertAfterManual >= 0) {
+    return [
+      ...filtered.slice(0, insertAfterManual + 1),
+      outlinedOption,
+      ...filtered.slice(insertAfterManual + 1),
+    ];
+  }
+
+  return [...filtered, outlinedOption];
 }
 
 export function useSelectEmbeddingModelOptions() {

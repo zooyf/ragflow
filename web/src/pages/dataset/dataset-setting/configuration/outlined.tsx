@@ -19,8 +19,8 @@ import {
   OverlappedPercent,
 } from './common-item';
 
-const isMinerUValue = (value?: string) => {
-  if (!value) {
+const isMinerUValue = (value?: unknown) => {
+  if (typeof value !== 'string' || !value) {
     return false;
   }
   const lowered = value.toLowerCase();

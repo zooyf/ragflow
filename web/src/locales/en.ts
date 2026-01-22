@@ -511,6 +511,9 @@ Procedural Memory: Learned skills, habits, and automated procedures.`,
       manual: `<p>Only <b>PDF</b> is supported.</p><p>
       We assume that the manual has a hierarchical section structure, using the lowest section titles as basic unit for chunking documents. Therefore, figures and tables in the same section will not be separated, which may result in larger chunk sizes.
       </p>`,
+      outlined: `<p>Only <b>PDF</b> is supported.</p><p>
+      This method uses the <b>Outlined</b> ingestion service to extract document structure (titles/sections) and chunk by outline. It is designed for strong layout-aware parsing (requires MinerU layout recognition).
+      </p>`,
       naive: `<p>Supported file formats are <b>MD, MDX, DOCX, XLSX, XLS (Excel 97-2003), PPTX, PDF, TXT, JPEG, JPG, PNG, TIF, GIF, CSV, JSON, EML, HTML</b>.</p>
       <p>This method chunks files using a 'naive' method: </p>
       <p>

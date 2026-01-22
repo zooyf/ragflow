@@ -473,6 +473,9 @@ export default {
       我们假设手册具有分层部分结构。 我们使用最低的部分标题作为对文档进行切片的枢轴。
       因此，同一部分中的图和表不会被分割，并且块大小可能会很大。
       </p>`,
+      outlined: `<p>仅支持<b>PDF</b>。</p><p>
+      此方法使用 <b>Outlined</b> 外部分片服务提取文档结构（标题/章节），并按大纲进行分块。该方法依赖 MinerU 的版面识别能力，以获得更强的布局理解效果。
+      </p>`,
       naive: `<p>支持的文件格式为<b>MD、MDX、DOCX、XLSX、XLS (Excel 97-2003)、PPTX、PDF、TXT、JPEG、JPG、PNG、TIF、GIF、CSV、JSON、EML、HTML</b>。</p>
       <p>此方法将简单的方法应用于块文件：</p>
       <p>

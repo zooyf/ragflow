@@ -1,17 +1,17 @@
 import SvgIcon from '@/components/svg-icon';
 import { useTranslate } from '@/hooks/common-hooks';
-import { useSelectParserList } from '@/hooks/use-user-setting-request';
 import { Col, Divider, Empty, Row, Typography } from 'antd';
 import DOMPurify from 'dompurify';
 import camelCase from 'lodash/camelCase';
 import { useMemo } from 'react';
+import { useSelectChunkMethodList } from './hooks';
 import { TagTabs } from './tag-tabs';
 import { ImageMap } from './utils';
 
 const { Text } = Typography;
 
 const CategoryPanel = ({ chunkMethod }: { chunkMethod: string }) => {
-  const parserList = useSelectParserList();
+  const parserList = useSelectChunkMethodList();
   const { t } = useTranslate('knowledgeConfiguration');
 
   const item = useMemo(() => {
@@ -34,7 +34,7 @@ const CategoryPanel = ({ chunkMethod }: { chunkMethod: string }) => {
 
   return (
     <section>
-      {imageList.length > 0 ? (
+      {item.title ? (
         <>
           <h5 className="font-semibold text-base mt-0 mb-1">
             {`"${item.title}" ${t('methodTitle')}`}
@@ -44,6 +44,11 @@ const CategoryPanel = ({ chunkMethod }: { chunkMethod: string }) => {
               __html: DOMPurify.sanitize(item.description),
             }}
           ></p>
+        </>
+      ) : null}
+
+      {imageList.length > 0 ? (
+        <>
           <h5 className="font-semibold text-base mt-4 mb-1">{`"${item.title}" ${t('methodExamples')}`}</h5>
           <Text>{t('methodExamplesDescription')}</Text>
           <Row gutter={[10, 10]} className="mt-4">
