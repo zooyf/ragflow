@@ -49,7 +49,7 @@ dependencies = [
     "infinity-sdk==0.6.15",
     "infinity-emb>=0.0.66,<0.0.67",
     "jira==3.10.5",
-    "json-repair==0.35.0",
+    "json-repair>=0.46.2,<1.0.0",
     "langfuse>=2.60.0",
     "mammoth>=1.11.0",
     "markdown==3.6",
@@ -70,7 +70,7 @@ dependencies = [
     "opendal>=0.45.0,<0.46.0",
     "opensearch-py==2.7.1",
     "ormsgpack==1.5.0",
-    "pdfplumber==0.10.4",
+    "pdfplumber>=0.10.4,<1.0.0",
     "pluginlib==0.9.4",
     "psycopg2-binary>=2.9.11,<3.0.0",
     "pyclipper>=1.4.0,<2.0.0",
@@ -83,7 +83,6 @@ dependencies = [
     "python-calamine>=0.4.0",
     "python-docx>=1.1.2,<2.0.0",
     "python-pptx>=1.0.2,<2.0.0",
-    "pywencai>=0.13.1,<1.0.0",
     "qianfan==0.4.6",
     "quart-auth==0.11.0",
     "quart-cors==0.8.0",
@@ -167,6 +166,10 @@ test = [
     "reportlab>=4.4.1",
     "requests>=2.32.2",
     "requests-toolbelt>=1.0.0",
+]
+doc-parse = [
+    "mineru[core]",
+    "xinference",
 ]
 
 [[tool.uv.index]]
