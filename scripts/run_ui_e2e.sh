@@ -263,7 +263,12 @@ start_outlined_api_service() {
   OUTLINED_API_PID="$(cat /tmp/outlined_api_service.pid)"
   trap cleanup EXIT
 
-  for _ in $(seq 1 60); do
+  local outlined_ready_max_wait="${OUTLINED_READY_MAX_WAIT_SECONDS:-180}"
+  if ! [[ "$outlined_ready_max_wait" =~ ^[0-9]+$ ]]; then
+    outlined_ready_max_wait="180"
+  fi
+
+  for _ in $(seq 1 "$outlined_ready_max_wait"); do
     if curl -fsS --max-time 2 "$health_url" >/dev/null 2>&1; then
       echo "[Outlined] API 服务已就绪：${OUTLINED_API_BASE_URL}（pid=${OUTLINED_API_PID}，日志：${outlined_log}）"
       return 0
@@ -271,7 +276,7 @@ start_outlined_api_service() {
     sleep 1
   done
 
-  echo "[Outlined] API 服务启动超时（日志：${outlined_log}）" >&2
+  echo "[Outlined] API 服务启动超时（>${outlined_ready_max_wait}s，日志：${outlined_log}）" >&2
   tail -n 80 "$outlined_log" >&2 || true
   exit 1
 }
